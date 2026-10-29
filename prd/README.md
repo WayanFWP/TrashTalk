@@ -9,9 +9,10 @@
 
 1. [Master PRD](TrashTalk_PRD_Master.md) — project goals, system boundaries, shared decisions and roadmap.
 2. [Phase 1: C++ FSM](TrashTalk_PRD_Phase_1_Core_FSM.md) — the robot's central behavior and terminal-based simulation.
-3. [Phase 2: C++ ↔ Python IPC](TrashTalk_PRD_Phase_2_Shared_Memory_IPC.md) — shared-memory message contract, process lifecycle and completion acknowledgments.
-4. [Phase 3: OpenCV](TrashTalk_PRD_Phase_3_OpenCV_Detection.md) — lightweight visual detection and debounced events.
-5. [Phase 4: TTS, face and lid](TrashTalk_PRD_Phase_4_TTS_Face_Lid.md) — voice playback, facial expressions and simulated lid synchronization.
+3. [Phase 1.5 WRC](TrashTalk_PRD_Phase_1_5_Web_Remote_Controller.md) - Full requirements, architecture, API contracts, connection logic, implementation tasks, and acceptance tests.
+4. [Phase 2: C++ ↔ Python IPC](TrashTalk_PRD_Phase_2_Shared_Memory_IPC.md) — shared-memory message contract, process lifecycle and completion acknowledgments.
+5. [Phase 3: OpenCV](TrashTalk_PRD_Phase_3_OpenCV_Detection.md) — lightweight visual detection and debounced events.
+6. [Phase 4: TTS, face and lid](TrashTalk_PRD_Phase_4_TTS_Face_Lid.md) — voice playback, facial expressions and simulated lid synchronization.
 
 There is also [a combined PRD](TrashTalk_PRD_All_Phases.md) for searching or passing to a coding assistant.
 
