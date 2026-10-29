@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>TrashTalk Remote</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <h1>TRASHTALK REMOTE</h1>
+  <div class="rows">
+    <div>Connection: <span id="badge" class="badge offline">OFFLINE</span></div>
+    <div>Robot mode: <span id="mode">?</span></div>
+    <div>Message: <span id="msg">-</span></div>
+  </div>
+
+  <div class="pad">
+    <button class="dir" data-command="FORWARD" id="up">&#8593; UP</button>
+    <div class="row3">
+      <button class="dir" data-command="LEFT" id="left">&#8592; LEFT</button>
+      <button class="stop" data-command="STOP" id="stop">STOP</button>
+      <button class="dir" data-command="RIGHT" id="right">RIGHT &#8594;</button>
+    </div>
+    <button class="dir" data-command="BACKWARD" id="down">&#8595; DOWN</button>
+  </div>
+
+  <button id="release" class="release">RELEASE CONTROLLER</button>
+  <p>Note: voice control arrives in Phase 4.</p>
+
+  <script src="/controller.js"></script>
+</body>
+</html>

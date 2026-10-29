@@ -1,0 +1,57 @@
+# TrashTalk — Phase 1 (+1.5A web remote)
+
+Simplified interactive toy robot: detects a demo object (Phase 3), stops and
+"mocks" it with a predefined phrase (PRDs in `prd/`). This phase implements
+behavior **entirely in simulation**: console FSM, no Python, no camera, no audio.
+Phase 1.5A adds the optional web remote (QR pairing + phone control page).
+
+## Build
+
+Requires only g++ (CMake optional, see `CMakeLists.txt`):
+
+```sh
+g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/trashtalk \
+    src/main.cpp src/robot_controller.cpp src/mock_hardware.cpp \
+    src/web_server.cpp src/controller_session.cpp
+g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
+    tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp
+```
+
+## Run
+
+```sh
+./build/trashtalk                   # Phase 1 interactive console (stdin events)
+./build/trashtalk --web --port 8080 # Phase 1.5A web remote + FSM (same robot)
+./build/fsm_tests                   # P1-T01..T10 acceptance tests
+```
+
+Commands: `connect` `disconnect` `forward/back/left/right/stop` `object 1|0`
+`distance <cm>` `tts_done [<id>]` `tts_error [<id>]` `status` `quit`.
+A bare `tts_done` completes the active request; `tts_done 7` simulates a stale one.
+
+Scripted demo:
+
+```sh
+printf '%s\n' 'object 1' 'tts_done' status quit | ./build/trashtalk
+```
+
+## States
+
+`IDLE` (patrol/avoidance) ↔ `TELEOP` (manual, priority over autonomy),
+`IDLE → MOCKING → COOLDOWN → IDLE`. Mock speech has configurable 12 s timeout,
+cooldown is 5 s (steady clock), object trigger is latched and re-arms after a
+confirmed absence. Simulated ultrasonic threshold: 15 cm.
+
+## Web remote (Phase 1.5A)
+
+- `--web` serves `web/` and the API: `POST /api/session|heartbeat|control|release`,
+  `GET /api/status`. Pair token is random per startup; the QR helper is
+  `tools/show_pair_qr.sh` (optional `qrencode`).
+- Pair QR needs `qrencode` installed (`sudo pacman -S qrencode` on Arch,
+  `sudo apt install qrencode` on Debian/Ubuntu); without it the helper prints
+  the URLs only — every LAN interface is listed, use the address matching your
+  demo Wi-Fi (e.g. the `ens33` router address, not `docker0`/`tailscale0`).
+- Watchdogs on the FSM side: motion lease 350 ms (held direction must refresh),
+  session lease 2000 ms (heartbeat or accepted input). Expiry → STOP, disconnect
+  → IDLE. Single active controller; console yields while a web session owns the slot.
+- Results: `tests/web_controller_tests.md`. BLE route (1.5B) is deferred.

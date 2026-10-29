@@ -1,0 +1,219 @@
+// Phase 1 (+1.5A) entry point.
+//   trashtalk                 Phase 1 console simulation (stdin event lines)
+//   trashtalk --web [port]    web remote on the local network (default 8080);
+//                             the console remains a test adapter for scenario
+//                             inputs (distance, object, tts_*), but drive
+//                             commands yield to the active web session.
+// Nonblocking Linux loop: select() + ~50 ms update tick, so timers (cooldown,
+// TTS timeout, web watchdog leases) keep running while the operator is idle.
+#include <sys/select.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "controller_session.hpp"
+#include "robot_controller.hpp"
+#include "web_server.hpp"
+
+#ifdef __linux__
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#endif
+
+namespace {
+
+using trashtalk::Event;
+using trashtalk::MotionCommand;
+using trashtalk::RobotController;
+
+void PostMotion(RobotController& robot, MotionCommand m) {
+    Event e;
+    e.type = trashtalk::EventType::kManualMotion;
+    e.motion = m;
+    robot.Post(e);
+}
+
+bool IsConsoleDriveCommand(const std::string& cmd) {
+    return cmd == "connect" || cmd == "disconnect" || cmd == "forward" ||
+           cmd == "back" || cmd == "left" || cmd == "right" || cmd == "stop";
+}
+
+// Returns false when the line asks to quit.
+bool HandleLine(RobotController& robot, const std::string& line,
+                trashtalk::ControllerSessions* sessions) {
+    if (line.empty()) return true;
+    std::istringstream in(line);
+    std::string cmd;
+    in >> cmd;
+
+    if (cmd == "status") {  // status prints the state after queued events settle
+        robot.Update();
+        std::cout << robot.Status() << std::endl;
+        return true;
+    }
+
+    // Single-driver rule (P1.5-R10): console may not drive while a web
+    // session owns the manual slot.
+    if (sessions && sessions->HasActive() && IsConsoleDriveCommand(cmd)) {
+        std::cout << "[WARN] console drive command ignored (web session active)"
+                  << std::endl;
+        return true;
+    }
+
+    Event e;
+    if (cmd == "connect") {
+        e.type = trashtalk::EventType::kConnect;
+    } else if (cmd == "disconnect") {
+        e.type = trashtalk::EventType::kDisconnect;
+    } else if (cmd == "tts_done" || cmd == "tts_error") {
+        std::string id;
+        in >> id;
+        e.type = cmd == "tts_done" ? trashtalk::EventType::kTtsDone
+                                   : trashtalk::EventType::kTtsError;
+        // Bare command simulates the current request completing;
+        // an explicit id (e.g. `tts_done 7`) can simulate a stale one.
+        e.request_id = id.empty() ? robot.active_request_id()
+                                  : static_cast<std::uint32_t>(std::stoul(id));
+    } else if (cmd == "forward") {
+        PostMotion(robot, MotionCommand::kForward);
+        return true;
+    } else if (cmd == "back") {
+        PostMotion(robot, MotionCommand::kBack);
+        return true;
+    } else if (cmd == "left") {
+        PostMotion(robot, MotionCommand::kLeft);
+        return true;
+    } else if (cmd == "right") {
+        PostMotion(robot, MotionCommand::kRight);
+        return true;
+    } else if (cmd == "stop") {
+        PostMotion(robot, MotionCommand::kStop);
+        return true;
+    } else if (cmd == "object") {
+        std::string v;
+        in >> v;
+        e.type = v == "1" ? trashtalk::EventType::kObjectPresent
+                          : trashtalk::EventType::kObjectAbsent;
+    } else if (cmd == "distance") {
+        int cm = -1;
+        in >> cm;
+        e.type = trashtalk::EventType::kObstacleDistance;
+        e.distance_cm = cm;
+    } else if (cmd == "quit") {
+        return false;
+    } else {
+        std::cout << "[WARN] unknown command: " << line << std::endl;
+        return true;
+    }
+    robot.Post(e);
+    return true;
+}
+
+void PrintPairUrls(const std::string& token, int port) {
+#ifdef __linux__
+    ifaddrs* ifap = nullptr;
+    if (getifaddrs(&ifap) != 0) return;
+    for (ifaddrs* it = ifap; it; it = it->ifa_next) {
+        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET) continue;
+        char ip[INET_ADDRSTRLEN] = {0};
+        sockaddr_in* sa = reinterpret_cast<sockaddr_in*>(it->ifa_addr);
+        if (!inet_ntop(AF_INET, &sa->sin_addr, ip, sizeof(ip))) continue;
+        if (std::strcmp(ip, "127.0.0.1") == 0) continue;
+        std::cout << "[WEB] pair URL on " << it->ifa_name << ":  http://" << ip << ":"
+                  << port << "/?pair=" << token << std::endl;
+    }
+    freeifaddrs(ifap);
+#endif
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    bool web_mode = false;
+    int port = 8080;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--web") web_mode = true;
+        else if (i + 1 < argc && std::string(argv[i]) == "--port") port = std::stoi(argv[++i]);
+    }
+
+    trashtalk::MockHardware hw;
+    RobotController robot(hw);
+
+    std::unique_ptr<trashtalk::ControllerSessions> sessions;
+    std::unique_ptr<trashtalk::WebServer> server;
+    if (web_mode) {
+        try {
+            sessions = std::make_unique<trashtalk::ControllerSessions>(
+                trashtalk::MakePairToken());
+            server = std::make_unique<trashtalk::WebServer>(
+                port, "web", *sessions, robot, hw);
+            std::cout << "[WEB] serving controller UI on port " << port << std::endl;
+            std::cout << "[WEB] pair token (fresh at every startup): "
+                      << sessions->pair_token() << std::endl;
+            PrintPairUrls(sessions->pair_token(), port);
+            std::cout << "[WEB] optional QR: tools/show_pair_qr.sh " << port << std::endl;
+        } catch (const std::exception& ex) {
+            std::cerr << "[WEB] failed to start: " << ex.what() << std::endl;
+            return 1;
+        }
+    }
+
+    std::string pending;
+    char buf[512];
+    bool running = true;
+    bool stdin_open = true;  // web mode survives a closed stdin (background runs)
+    while (running) {
+        robot.Update();
+
+        // Web watchdog leases -> FSM-level signals (session expiry disconnects).
+        if (sessions) {
+            for (const auto signal : sessions->Tick()) {
+                if (signal == trashtalk::SessionSignal::kMotionLeaseExpired) {
+                    std::cout << "[WEB] motion lease expired -> STOP" << std::endl;
+                    PostMotion(robot, MotionCommand::kStop);
+                } else {
+                    std::cout << "[WEB] session lease expired -> disconnect" << std::endl;
+                    Event e;
+                    e.type = trashtalk::EventType::kDisconnect;
+                    robot.Post(e);
+                }
+            }
+        }
+
+        fd_set fds;
+        FD_ZERO(&fds);
+        if (stdin_open) FD_SET(STDIN_FILENO, &fds);
+        timeval tv{};
+        tv.tv_usec = 50 * 1000;  // ~50 ms tick (development target)
+        select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv);  // paces loop always
+        if (stdin_open && FD_ISSET(STDIN_FILENO, &fds)) {
+            const ssize_t n = read(STDIN_FILENO, buf, sizeof(buf) - 1);
+            if (n <= 0) {
+                if (!web_mode) break;  // console mode: scripted input EOF exits cleanly
+                stdin_open = false;    // web mode: keep the robot alive
+                continue;
+            }
+            pending.append(buf, static_cast<std::size_t>(n));
+
+            std::size_t pos;
+            while (running && (pos = pending.find('\n')) != std::string::npos) {
+                std::string line = pending.substr(0, pos);
+                pending.erase(0, pos + 1);
+                robot.Update();  // settle queued state before this line's event
+                if (!HandleLine(robot, line, sessions.get())) running = false;
+            }
+            robot.Update();  // handle freshly posted events immediately
+        }
+    }
+
+    robot.Update();
+    hw.SetMotion(MotionCommand::kStop);  // quit: stop motors before exit
+    std::cout << "[STATE] exited" << std::endl;
+    return 0;
+}
