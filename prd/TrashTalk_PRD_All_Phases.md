@@ -3,7 +3,6 @@
 _Combined copy. The individual phase files are the editable sources._
 
 
-
 ---
 
 <!-- MASTER PRD -->
@@ -14,9 +13,9 @@ _Combined copy. The individual phase files are the editable sources._
 
 ## 1. Product overview
 
-TrashTalk is a small mobile toy robot that patrols an area, notices a demo object on the floor, **stops**, speaks a sarcastic line, displays an expressive face, and moves its lid like a talking mouth. The robot can also be switched into a manually controlled mode. It is intended as an entertaining, interactive demonstration—not a reliable commercial trash classifier, autonomous cleaner or advanced navigation platform.
+TrashTalk is a small mobile toy robot that patrols an area, notices a demo object on the floor, **stops**, plays a sarcastic pre-recorded clip, displays an expressive face, and moves its lid like a talking mouth. The robot can also be switched into a manually controlled mode. It is intended as an entertaining, interactive demonstration—not a reliable commercial trash classifier, autonomous cleaner or advanced navigation platform.
 
-The source proposal describes a more ambitious pipeline (OpenCV initial detection → approach object → Gemini/LMM rubbish verification → generated mocking text → TTS, face, lid and cooldown). The implementation **agreed during planning** is simpler: detect a suitable object in a controlled demo area and speak **predefined** lines. These PRDs deliberately document the simplified implementation rather than silently claiming it meets the original Gemini-verification feature.
+The source proposal describes a more ambitious pipeline (OpenCV initial detection → approach object → Gemini/LMM rubbish verification → generated mocking text → TTS, face, lid and cooldown). The implementation **agreed during planning** is simpler: detect a suitable object in a controlled demo area and play **pre-recorded** mocking clips (no TTS synthesis, no Gemini). These PRDs deliberately document the simplified implementation rather than silently claiming it meets the original Gemini-verification feature.
 
 ## 2. Product goals and boundaries
 
@@ -26,7 +25,7 @@ The source proposal describes a more ambitious pipeline (OpenCV initial detectio
 2. A responsive main loop that never waits synchronously for computer vision or speech to finish.
 3. Separate Python services that exchange state with the C++ controller using Linux shared memory.
 4. OpenCV detection of **selected, visually distinct demo objects** within a floor region, with debounce/latch handling to avoid repeated triggers.
-5. A completed mocking sequence: **stop simulated motors → speak → animate face/lid in parallel → completion event → cooldown → return to idle**.
+5. A completed mocking sequence: **stop simulated motors → play clip → animate face/lid in parallel → completion event → cooldown → return to idle**.
 6. Console-simulated TELEOP mode with higher priority than an autonomous mocking sequence.
 7. A full end-to-end **software-only** demo on a Linux development machine or Raspberry Pi, with hardware outputs mocked.
 
@@ -36,6 +35,7 @@ The source proposal describes a more ambitious pipeline (OpenCV initial detectio
 - Production-grade obstacle avoidance; obstacle-distance values are simulated for now.
 - ROS/ROS 2, SLAM, navigation mapping, object tracking and path planning.
 - Gemini/LMM verification, trash/non-trash classification, dynamic AI-generated insults.
+- Speech synthesis (TTS): the robot's voice is a set of **pre-recorded clips** chosen by a C++ shuffle bag.
 - Production-ready wireless teleoperation UI; console inputs simulate controller connection and movement.
 - Guaranteed recognition of arbitrary rubbish or safety-critical collision avoidance.
 
@@ -51,9 +51,9 @@ The source proposal describes a more ambitious pipeline (OpenCV initial detectio
               ┌─────────┴──────────┐
               │                    │
      ┌────────▼────────┐  ┌────────▼──────────────────────┐
-     │ Python OpenCV   │  │ Python speech / face services │
-     │ floor ROI,      │  │ predefined text, TTS status, │
-     │ debounce        │  │ animated face                │
+     │ Python OpenCV   │  │ Python clip playback (aplay)  │
+     │ floor ROI,      │  │ + face service                │
+     │ debounce        │  │ animated face                 │
      └─────────────────┘  └───────────────────────────────┘
                         │
               mocked hardware interface
@@ -74,9 +74,9 @@ START → IDLE/patrol (simulated)
        ├─ simulated obstacle close → stop/rotate (simulated) → patrol
        ├─ stable object appears → MOCKING
        │     → stop movement
-       │     → submit TTS request
+       │     → play next clip from the shuffle bag
        │     → face and lid animate during playback
-       │     → TTS completed / failed / timed out
+       │     → clip completed / failed / timed out
        │     → face neutral + lid closed
        │     → COOLDOWN (default 5 s)
        │     → IDLE
@@ -100,7 +100,7 @@ Manual speech request → speech service; does not hand control to autonomous de
 |---|---|---|
 | `IDLE` | Autonomous patrol / scan (includes simple simulated obstacle avoidance) | Controller connects → `TELEOP`; debounced new object + eligible → `MOCKING` |
 | `TELEOP` | Manual commands, mock safety checks | Controller disconnects → `IDLE` |
-| `MOCKING` | Stationary; coordinated voice/face/lid | Speech completed/error/timeout → `COOLDOWN`; controller takeover → `TELEOP` |
+| `MOCKING` | Stationary; coordinated voice/face/lid | Clip completed/error/timeout → `COOLDOWN`; controller takeover → `TELEOP` |
 | `COOLDOWN` | Suppress immediate repeat | Timer expired → `IDLE`; controller connects → `TELEOP` |
 
 `MOCKING` must have a timeout; a missing Python callback must never trap the FSM indefinitely. A completed request is valid **only if its request ID matches the currently active one**. A persistent `object_present=true` must not cause multiple triggers; it can re-arm only after stable absence.
@@ -113,7 +113,7 @@ Manual speech request → speech service; does not hand control to autonomous de
 | Python runtime | Python 3 | Convenient OpenCV, TTS and display integration |
 | IPC | `/dev/shm/trashtalk_v1`, `mmap`, short `flock`-protected reads/writes | Minimal Linux-specific shared-memory contract |
 | Vision | OpenCV HSV or controlled-scene segmentation | Low effort, sufficient for predictable demo conditions |
-| TTS | Local TTS backend such as `espeak-ng`, launched asynchronously by Python | Works without Gemini credentials or network; mock backend for testing |
+| TTS | **Removed.** Voice is pre-recorded clips played by `audio_service.py` via `aplay` (mp4→WAV converted offline); mock backend sleeps the clip duration | No synthesis dependency, deterministic per-clip timeouts, lowest latency on the Pi |
 | Face | Python/OpenCV-drawn face window or display preview | Quick prototyping before LCD mounting |
 | Lid / motion | C++ hardware abstraction mock (prints/states) | Real STM32 integration deferred |
 
@@ -122,9 +122,11 @@ Manual speech request → speech service; does not hand control to autonomous de
 | Phase | Objective | Concrete deliverable | Gate to continue |
 |---|---|---|---|
 | **1** | Make decisions correct | C++ console FSM and simulated event inputs | Mode changes, single mock, cooldown, safety simulation all pass |
-| **2** | Connect independent processes | mmap shared memory, Python stub workers, request/completion IDs | Nonblocking C++ loop and restart/stale-response cases pass |
-| **3** | Produce camera events | Python OpenCV detector, debounced `object_present` | Controlled-demo object detection and dropout recovery pass |
-| **4** | Make robot expressive | Async voice, face, simulated lid motion, integrated software demo | Speech/face/lid run concurrently; FSM recovers from completion/failure |
+| **2** | Produce camera events | Standalone Python OpenCV detector with debounced `object_present` and output sinks (log / preview / `--emit-console` bridge) | Recorded-clip + camera tests pass; FSM triggers once via the console bridge |
+| **3** | Connect independent processes | Shared-memory contract: Milestone A = detector flag via shm; Milestone B = `audio_service.py` playing `config/clips.csv` clips by `clip_id` | Nonblocking C++ loop; restart/stale-response and shuffle-bag cases pass |
+| **4** | Make robot expressive | Face service, simulated lid motion, integrated software demo | Clip/face/lid run concurrently; FSM recovers from completion/failure |
+
+**Phase 1 addendum — shuffle bag:** clip selection lives in **C++** and is built on the Phase 1 codebase: pure logic, unit-testable from the console with a seeded RNG **before any audio exists** (no repeat until exhaustion, no back-to-back repeat across reshuffle, canceled clips return to the bag, error/timeout consumes, explicit IDs never consume).
 
 ## 8. Proposed code layout (end of Phase 4)
 
@@ -133,7 +135,8 @@ trashtalk/
 ├── CMakeLists.txt
 ├── README.md
 ├── config/
-│   └── settings.example.json
+│   ├── settings.example.json
+│   └── clips.csv
 ├── include/
 │   ├── robot_controller.hpp
 │   ├── event.hpp
@@ -147,7 +150,7 @@ trashtalk/
 ├── python/
 │   ├── ipc.py
 │   ├── vision_service.py
-│   ├── tts_service.py
+│   ├── audio_service.py
 │   └── face_service.py
 ├── tests/
 │   ├── fsm_tests.cpp
@@ -167,10 +170,10 @@ No need to create empty future-phase files at the start: implement this layout i
 | E02 | Controller connects | Enters TELEOP; autonomous mocking does not trigger |
 | E03 | Stable demo object in IDLE | Exactly one mocking request; motor output STOP |
 | E04 | Object persists throughout speech and cooldown | No repeated mocking |
-| E05 | Speech completes | Face neutral, lid closed, cooldown, then IDLE |
-| E06 | Speech service crashes or never responds | Timeout resets animation and allows recovery |
+| E05 | Clip playback completes | Face neutral, lid closed, cooldown, then IDLE |
+| E06 | Audio service crashes or never responds | Per-clip timeout resets animation and allows recovery |
 | E07 | Controller connects during mocking | Current speech is canceled/invalidated; TELEOP gets control |
-| E08 | Stale old TTS completion arrives | Ignored; must not change current FSM state |
+| E08 | Stale old audio completion arrives | Ignored; must not change current FSM state |
 | E09 | Python camera process stops | C++ keeps running; no new detection event from stale data |
 | E10 | Simulated ultrasonic distance falls below threshold | Motion STOP before avoid/turn or disallowed forward command |
 
@@ -185,8 +188,6 @@ No need to create empty future-phase files at the start: implement this layout i
 ## 11. Dependencies and source alignment
 
 This PRD follows Sections C and D of `ETS_5023231064_TrashTalk.pdf` for dual operating modes, Pi/STM32 split, ultrasonic avoidance, audible teasing, LCD face, lid actuation and cooldown. The predefined-phrase / no-LMM version and the four-phase implementation plan are subsequent developer decisions. This distinction should be stated during project demonstrations and reporting.
-
-
 
 ---
 
@@ -332,181 +333,393 @@ No `MOCKING -> MOCKING` transition while the object remains present.
 
 ## 10. Deferred to later phases
 
-Phase 2 replaces mock Python response events with shared-memory acknowledgments. Phase 3 supplies stable camera object levels. Phase 4 supplies real audio, face preview and lid mock animation. UART, actual movement and physical safety belong to Phase 5 or later.
+Phase 2 supplies stable camera object levels through a standalone detector (first via a throwaway `--emit-console` console bridge, later via shared memory in Phase 3). Phase 3 replaces mock response events with shared-memory acknowledgments and plays pre-recorded clips by `clip_id`. Phase 4 supplies face preview and lid mock animation. UART, actual movement and physical safety belong to Phase 5 or later.
 
+## 11. Addendum — clip shuffle bag (C++, built on this phase's codebase)
 
+Mock "speech" selection is a **shuffle bag living in C++**, added to the Phase 1 codebase. The logic is pure and unit-testable from the console with a seeded RNG **before any audio exists**:
+
+- The bag holds unplayed clip IDs. Drawing pops a random ID; the bag reshuffles when exhausted.
+- **No repeat until every clip has played**, and **no back-to-back repeat** across the reshuffle boundary (the last clip of a cycle is never the first of the next).
+- **Canceled** requests return their clip to the bag — a takeover mid-clip must not burn a clip nobody heard.
+- **Error or timeout consumes** the clip, so a broken file cannot loop forever.
+- An **explicitly requested ID** never touches the bag.
+
+Console hooks (Phase 1 testing grammar):
+
+| Input | Meaning |
+|---|---|
+| `bag seed <n>` | Seed the RNG for repeatable tests |
+| `bag next` | Draw the next clip ID and print it |
+| `bag cancel <id>` | Simulate takeover: return the clip to the bag |
+| `bag fail <id>` | Simulate error/timeout: consume the clip |
+| `bag status` | Print remaining and already-played IDs |
+
+Acceptance checks (extend `tests/fsm_tests.cpp`):
+
+- Seeded run through full exhaustion: no ID repeats before the bag empties; the first ID of the new cycle differs from the last of the old cycle.
+- After `bag cancel`, the canceled ID is playable again before exhaustion.
+- After `bag fail`, the ID does not reappear until after a reshuffle.
+
+---
+
+<!-- PHASE 1.5 -->
+
+# Phase 1.5 PRD — Web Remote Controller, QR Pairing & Optional Bluetooth
+
+**Project:** TrashTalk — interactive trash-talking toy robot  
+**Version:** 1.0 (30 October 2026)  
+**Position:** **Phase 1 → Phase 1.5 → Phase 2**  
+**Primary language:** C++17 (robot FSM and local web service), HTML/CSS/vanilla JavaScript (phone UI)  
+**Status:** Implementation specification; no controller application or physical robot is assumed to exist yet.  
+**Output:** A phone can open the remote-controller page by scanning a QR code, claim an active control session, drive a **simulated** robot and disconnect safely. A Bluetooth alternative is described as a separate, optional sub-milestone.
+
+## 1. Problem statement
+
+Phase 1 uses typed commands such as `connect`, `forward` and `disconnect` to simulate a controller. The real TrashTalk demonstration needs a **web controller on a phone**, so a person can drive the toy without using a laptop terminal.
+
+The intended behavior is: **when an authenticated web or Bluetooth controller session becomes active, the C++ FSM receives `CONTROLLER_CONNECTED` and enters `TELEOP`; after disconnect or timeout, it stops movement and returns to `IDLE`.** The web interface must not be allowed to bypass the central FSM.
+
+### Important terminology
+
+- **QR code:** A way to **discover/open a URL**, not a wireless communication transport. In this project, it opens the local web controller over **Wi-Fi/LAN**.
+- **Wi-Fi/LAN:** Carries browser ↔ Raspberry Pi HTTP requests (or a future WebSocket transport).
+- **Bluetooth/BLE:** A separate wireless transport; a Bluetooth device appearing in phone settings does **not** prove an active TrashTalk controller session.
+- **Connected flag:** A C++-owned logical state determined by an accepted controller handshake **and a recent heartbeat**; it is not set merely because the QR was scanned or the phone paired at the OS level.
+
+## 2. Outcomes and scope
+
+### Phase 1.5A — required: QR → web controller over Wi-Fi
+
+1. Run a small local **C++ HTTP server** alongside the existing Phase 1 FSM.
+2. Serve a mobile-friendly controller page from the Raspberry Pi (or a Linux laptop during development).
+3. Show a QR code containing the controller URL plus a temporary pairing code.
+4. After the page loads, authenticate a session and publish `CONTROLLER_CONNECTED` to the C++ event queue.
+5. Send directional input (`FORWARD`, `BACKWARD`, `LEFT`, `RIGHT`, `STOP`) from press-and-hold buttons.
+6. Periodically send a heartbeat, show connection/state on the page, and release control on user request.
+7. Stop on button release, lost control messages, closed page, expired session or disconnected network.
+8. Preserve the Phase 1 mock-motor and mock-ultrasonic behavior; nothing moves physically yet.
+9. Make the Phase 1 terminal controller an alternative **test adapter**, not a second simultaneously active driver.
+
+### Phase 1.5B — optional: Bluetooth controller transport
+
+Provide the **same controller-session and event interface** through BLE **only if** the chosen phone/browser can actually use it. This is **not** a prerequisite to Phase 2; Phase 1.5A is sufficient to build and test the robot's web remote. If BLE is implemented now, its own tests must pass; otherwise record it as deferred, not delivered.
+
+### Explicitly out of scope
+
+- Real STM32 motor/servo integration, camera, detection, real speech or Gemini API.
+- ROS, cloud server, accounts/database, login pages, phone app, public Internet exposure.
+- Joystick physics, streaming video, multiuser control, internet-wide remote access.
+- Assuming that any QR scan or generic Bluetooth pairing gives safe motor-control authority.
+
+## 3. Core user stories
+
+**US-01 — Pair by QR.** As a demonstrator, I scan a QR code shown by TrashTalk, open a local webpage, see a *Connected* badge only after successful session establishment, and can drive its mock controls.
+
+**US-02 — Manual control.** As a user, I press and hold a direction button to send repeated movement commands. Releasing it makes the robot stop, rather than continue indefinitely.
+
+**US-03 — Mode priority.** As the robot, I switch from `IDLE`, `MOCKING` or `COOLDOWN` to `TELEOP` when a valid controller takes control, stopping autonomous output and invalidating any mock TTS request.
+
+**US-04 — Session loss.** As the robot, I issue `STOP` and return to `IDLE` when the controller disconnects or heartbeat expires. A lost button-command stream stops motion **before** the longer session timeout expires.
+
+**US-05 — Single controller.** As the demonstrator, I know which phone owns control; a second phone cannot issue competing directions without the first releasing or timing out.
+
+## 4. Architecture (fits Phases 1 and 2)
+
+```text
+             PHONE (same Wi-Fi / robot hotspot)
+      QR scan → local controller webpage
+      HTML / CSS / JS: buttons, status, heartbeat
+                         |
+                 HTTP request/response
+                         |
+           RASPBERRY PI / LINUX, C++17
+    +-----------------------------------------+
+    | Minimal HTTP server (background thread) |
+    | - static UI + pairing                   |
+    | - session + heartbeat validation        |
+    | - enqueue validated control events      |
+    +-------------------+---------------------+
+                        | thread-safe event queue
+    +-------------------v---------------------+
+    | EXISTING PHASE 1 RobotController        |
+    | - single owner of FSM                   |
+    | - IDLE / TELEOP / MOCKING / COOLDOWN    |
+    | - simulated motor + safety outputs      |
+    +-------------------+---------------------+
+                        | phase 2 onward
+              /dev/shm/trashtalk_v1
+                 Python vision / TTS
+
+   Optional 1.5B: BLE adapter -----+ to the SAME event queue
+```
+
+**Single-writer rule:** HTTP/BLE handlers **never directly call motor functions or mutate `RobotController::state`**. They validate requests and enqueue events. The existing main C++ loop consumes those events and remains the single decision-maker.
+
+**Recommended small library:** `cpp-httplib` for the C++ HTTP server. Plain HTTP + JavaScript `fetch()` polling is enough for a toy and avoids a WebSocket framework. The page is hosted by the same server as the API, so no CORS setup is needed. A WebSocket implementation is an optional later improvement, **not** required for this phase.
+
+## 5. Device and network setup
+
+1. Run the C++ controller/server on the development laptop first; move to Raspberry Pi when ready.
+2. Phone and host must be on the **same reachable Wi-Fi network**, or the Pi can create a local hotspot. Scanning a URL cannot create Wi-Fi connectivity by itself.
+3. Bind the server to the appropriate LAN interface (e.g. `0.0.0.0:8080` for a trusted local test), not just `127.0.0.1`. Use a reachable host LAN IP in the QR URL; `raspberrypi.local` may be offered as a convenience but must not be assumed to resolve on every phone.
+4. Generate a random, short-lived `pair_token` on startup. Example QR content (illustrative only):
+
+   `http://192.168.1.42:8080/?pair=<generated-token>`
+
+5. Render the QR on the laptop/Pi screen or display it in the terminal using a QR generator such as `qrencode`. QR generation may be implemented with a small helper; it must not become a dependency of the main FSM.
+6. Open the URL using the phone's usual camera/QR scanner. The browser downloads the web UI; no permission to access the phone camera is needed **inside** the webpage.
+7. For a local classroom demo, keep it on a trusted LAN; **do not port-forward this control endpoint onto the public Internet**. On shared/untrusted networks, move to HTTPS before treating the connection as secure.
+
+## 6. Controller UI requirements
+
+### Minimum mobile layout
+
+```text
++------------------------------------+
+|         TRASHTALK REMOTE           |
+| Connection: CONNECTED / OFFLINE    |
+| Robot mode: TELEOP / IDLE          |
+|                                    |
+|                 [ UP ]             |
+|           [LEFT] [STOP] [RIGHT]    |
+|                [DOWN]              |
+|                                    |
+|     [ RELEASE CONTROLLER ]         |
+|  Message/status: Robot stopped     |
++------------------------------------+
+```
+
+- Responsive touch targets large enough for a phone; no frontend framework necessary.
+- `pointerdown` starts the requested direction, `pointerup` / `pointercancel` / lost focus stops it. Keyboard arrow keys or WASD may be added for laptop testing.
+- While a direction is held, repeat the command every **100 ms** (adjustable target). A one-time `FORWARD` is **not** a latched indefinite movement command.
+- Send a session heartbeat every **500 ms** even if no button is pressed.
+- Poll `/api/status` roughly every **500 ms** and show the current C++ state plus a visible connection indicator.
+- On `visibilitychange`, `blur`, or page shutdown, attempt `STOP` and/or release. **The server watchdog is still required**, because browsers cannot guarantee delivery of a final message when a page closes.
+- Include a `RELEASE CONTROLLER` action that immediately stops and gives control back to IDLE. A future speech-input control can be shown as **disabled / coming in Phase 4**, not as a working feature.
+
+## 7. State model and watchdog semantics
+
+### Connection lifecycle
+
+```text
+UNPAIRED
+  → QR URL opened / BLE discovered
+  → SESSION_REQUESTED
+  → SESSION_ACTIVE (token accepted + lease granted)
+  → heartbeat continues: active
+  → release / lease expires / transport closes
+  → SESSION_CLOSED
+```
+
+**Critical rule:** `controllerConnected = true` is set only after a **successful session claim**, and remains true only while the lease is valid. QR scans, GET requests, physical BLE pairing and Wi-Fi association alone do **not** set it.
+
+### Two independent timeouts
+
+| Watchdog | Proposed development default | On expiration |
+|---|---:|---|
+| **Motion-command lease** | **350 ms** since last valid held-direction refresh | `STOP` immediately; **stay in TELEOP** if session heartbeat still valid |
+| **Session heartbeat lease** | **2,000 ms** since last valid heartbeat (or accepted input) | `STOP`, clear active driver/session, emit `CONTROLLER_DISCONNECTED`, enter `IDLE` |
+
+These are **software-demo target values**, not verified safe physical stopping times. Re-evaluate them with actual speed, sensors and STM32 watchdog in Phase 5. Use `std::chrono::steady_clock` for deadlines.
+
+### Mode and event mapping
+
+| Event / condition | C++ action |
+|---|---|
+| Valid session claimed | `CONTROLLER_CONNECTED`; stop previous output, `→ TELEOP` |
+| `FORWARD` while TELEOP | Mock `FORWARD`, **unless** simulated front ultrasonic is inside the configured threshold; then `STOP` |
+| `BACKWARD`, `LEFT`, `RIGHT` while TELEOP | Mock specified motion (forward-only sensor is **not** full-direction safety) |
+| `STOP` or direction released | Immediately mock STOP; remain `TELEOP` |
+| Motion refresh watchdog expires | STOP; remain `TELEOP` |
+| Explicit release / heartbeat timeout | STOP; publish disconnect; `→ IDLE` |
+| Valid connection during `MOCKING` | STOP, cancel/invalidate mock speech request, reset face/lid, `→ TELEOP` |
+| Object detection while connected | Ignore autonomous mocking trigger (existing Phase 1 rule) |
+| Second client attempts to claim active slot | Reject / return busy; do not steal first client's control |
+
+**Mode behavior:** In Phase 1.5, acquiring the single controller session automatically enters `TELEOP`. To resume autonomous patrol, select **Release Controller** or let the session expire. This keeps compatibility with the Phase 1 FSM; no separate mode-toggle variable is required yet.
+
+## 8. HTTP API contract (MVP)
+
+JSON is used over **HTTP only** between browser and the local C++ web server. **Do not** put HTTP payloads or browser session strings into Phase 2's binary shared-memory block.
+
+| Method / route | Request | Response / behavior |
+|---|---|---|
+| `GET /` | QR URL contains `?pair=...` | Static controller HTML/JS; loading alone does **not** claim control |
+| `POST /api/session` | `{ "pair_token": "..." }` | `{ "ok": true, "session_id": "opaque", "mode": "TELEOP" }` or rejected / busy |
+| `POST /api/heartbeat` | `{ "session_id": "..." }` | `{ "ok": true }`; refresh session lease |
+| `POST /api/control` | `{ "session_id": "...", "seq": 12, "command": "FORWARD" }` | `{ "ok": true }` if current owner, fresh sequence, valid command |
+| `GET /api/status` | Active session ID, if required | `{ "connected": true, "mode": "TELEOP", "last_command": "STOP", "message": "..." }` |
+| `POST /api/release` | `{ "session_id": "..." }` | STOP, expire session, emit disconnect, return to IDLE |
+
+**Rules:**
+
+1. `pair_token` must be randomly generated at startup, not hardcoded into the webpage or repository. Use a long unpredictable value rather than a four-digit PIN. A QR-embedded secret is a **convenience pairing token**, not robust protection against someone who sees or copies it.
+2. On `POST /api/session`, accept **one active driver**, generate a distinct opaque `session_id`, and return it to the client. Keep it in JavaScript memory rather than persistent browser storage for the prototype.
+3. Validate `session_id` on every command and heartbeat. Reject missing, wrong, expired, or non-owner sessions.
+4. `seq` increases for each `POST /api/control`; reject duplicate or older command sequence numbers for a session. Use a clear wrap/reconnect policy; for demo sessions simply issue a new session before wrap is realistic.
+5. Server-side movement command is **one of** `FORWARD`, `BACKWARD`, `LEFT`, `RIGHT`, `STOP`. Unknown commands return an error and **never reach the FSM**.
+6. Validate JSON size/field types; cap request body size and rate-limit unauthenticated requests on a small scale. Do not allow remote arbitrary shell execution.
+7. API handlers **enqueue** `ControllerInput` events; `RobotController::update()` consumes them. Never block the FSM on HTTP traffic.
+8. Treat stale, disconnected or malformed input as **no authority to move**. A successful HTTP request alone does not prove a trustworthy controller unless the session matches.
+9. Only the active driver can issue commands; any additional viewers are read-only or receive a clear `BUSY` response.
+
+### Example event adapter
+
+```cpp
+// Shape only, NOT full implementation or a requirement to use these names.
+enum class ControlCommand { Forward, Backward, Left, Right, Stop };
+enum class ControllerEventKind { Connected, Disconnected, Command };
+
+struct ControllerEvent {
+    ControllerEventKind kind;
+    ControlCommand command = ControlCommand::Stop;
+    std::uint64_t sequence = 0;
+};
+
+// HTTP thread validates request and enqueues ControllerEvent.
+// Main C++ FSM loop drains queue and calls existing state handlers.
+```
+
+**Concurrency:** Keep the HTTP worker and FSM loop separate. Protect the short event queue with a mutex; don't hold that lock while serving files, writing network responses or calling the robot's update logic. Watchdog checks run on the FSM side even if the HTTP thread stalls.
+
+## 9. Bluetooth transport — optional sub-milestone 1.5B
+
+Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web works through LAN; Bluetooth needs a separate protocol implementation.
+
+### If a BLE web controller is genuinely required
+
+1. Raspberry Pi exposes a BLE **GATT peripheral service** (e.g. through BlueZ) whose characteristics carry `CLAIM`, `HEARTBEAT`, `COMMAND`, `RELEASE` and optionally robot status.
+2. A compatible phone browser uses **Web Bluetooth** after the user initiates device selection and grants permission. Web Bluetooth is limited-availability, depends on compatible hardware/browser, and requires a **secure web context (HTTPS)** for non-localhost pages; opening the normal `http://<Pi LAN IP>:8080` page is **not enough** for BLE access.
+3. Chrome on Android supports Bluetooth Low Energy web connections; Chrome on iPhone/iPad does **not** provide this capability. Do not promise an iPhone browser can use the BLE path.
+4. The BLE adapter converts an authenticated GATT claim and subsequent valid heartbeat/command writes into the **same** C++ `ControllerEvent` interface as the HTTP adapter. A raw OS Bluetooth pairing event is **not** `CONTROLLER_CONNECTED`.
+5. The **same single-controller slot and both watchdogs** apply across Wi-Fi and BLE. A connected phone over Wi-Fi locks out a second Bluetooth control claim, and vice versa.
+6. A BLE session requires its own demo pairing/authorization rule; do not trust every nearby BLE writer by default. Implement and test GATT permission/configuration separately.
+
+**Recommended phase boundary:** Finish the **QR web route first**. Add BLE 1.5B **only if** it provides an actual benefit in your demo or you already have a workable compatible Android/browser and HTTPS setup. No browser Web Bluetooth or Pi GATT code is required to pass Phase 1.5A.
+
+**Compatibility references (verified during drafting):**
+- MDN Web Bluetooth API: https://developer.mozilla.org/en-US/docs/Web/API/Web_Bluetooth_API
+- Google Chrome Help, connecting webpages to BLE devices: https://support.google.com/chrome/answer/6362090
+
+## 10. Functional requirements
+
+| ID | Priority | Requirement |
+|---|---|---|
+| P1.5-R01 | Must | C++ web server and FSM run concurrently without blocking `RobotController::update()`. |
+| P1.5-R02 | Must | Scan QR → load controller page from a phone on a reachable local network. |
+| P1.5-R03 | Must | QR page load alone does not set `controllerConnected`; an authorized session claim does. |
+| P1.5-R04 | Must | Valid claimed session changes state to `TELEOP` and sends mock STOP during transition. |
+| P1.5-R05 | Must | Buttons send press-and-hold commands and stop on release. |
+| P1.5-R06 | Must | Motion watchdog stops if command updates stop, without requiring the whole connection to expire. |
+| P1.5-R07 | Must | Session timeout or explicit release stops motion and returns to `IDLE`. |
+| P1.5-R08 | Must | Connection takeover from MOCKING cancels/invalidates mock TTS; stale results are ignored. |
+| P1.5-R09 | Must | C++ alone owns FSM and mock motors; HTTP handlers only enqueue validated events. |
+| P1.5-R10 | Must | Exactly one controller owns the manual slot at a time. |
+| P1.5-R11 | Must | Mock front-ultrasonic threshold still prevents `FORWARD` in `TELEOP`. |
+| P1.5-R12 | Must | Browser shows accurate Connected/Disconnected and IDLE/TELEOP statuses. |
+| P1.5-R13 | Must | No real STM32, camera or TTS service is needed to demonstrate the phase. |
+| P1.5-R14 | Should | Reject stale or duplicated sequenced control commands. |
+| P1.5-R15 | Optional | BLE GATT route can claim, command, heartbeat and release through the **same event adapter**, on explicitly supported client hardware. |
+
+## 11. Implementation tasks, in order
+
+### 1.5A — QR + Wi-Fi web remote (required)
+
+1. **Integrate an HTTP library** into the C++17/CMake project and serve a minimal `index.html`, `controller.js` and `style.css`.
+2. **Implement an in-process `ControllerInputAdapter`** with a thread-safe event queue; preserve the Phase 1 CLI input adapter for tests.
+3. **Add session management**: pairing token, one active session, connect/release events, heartbeats and expiry timestamps.
+4. **Implement HTTP routes** for session claim, heartbeat, commands, status and release. Log connection, command and timeout events in the terminal.
+5. **Build the phone control page** with directional press/hold, STOP, session status and Release Controller.
+6. **Generate and display the QR** for the host's reachable LAN URL; verify the phone can actually load it on the same network.
+7. **Implement motion lease and session lease**. Confirm browser lock, network loss, and forced page close do not leave simulated motors moving.
+8. **Run Phase 1 regression tests** plus the Phase 1.5 acceptance tests below. Do not proceed until mode switching and loss-of-contact behavior are predictable.
+
+### 1.5B — BLE (optional, separate workstream)
+
+1. Choose/test an actual browser + phone + HTTPS arrangement supporting Web Bluetooth; no assumed compatibility.
+2. Expose minimal Pi BLE GATT service with control input; define small payloads and pairing/authorization.
+3. Feed validated BLE events into the *existing* session manager and `ControllerInputAdapter`.
+4. Re-run the same command, takeover, stop, exclusive-owner and timeout tests over BLE.
+
+## 12. Acceptance tests
+
+| Test | Given / action | Pass condition |
+|---|---|---|
+| P1.5-T01 | Start C++ server/FSM, phone not connected | C++ state is `IDLE`; mock motors safe |
+| P1.5-T02 | Scan QR with phone on same network | Web UI loads and shows initial pairing/connection state |
+| P1.5-T03 | Only open `GET /`, do not accept session | `controllerConnected` remains false |
+| P1.5-T04 | Web UI claims valid session | Exactly one connect event; `IDLE → TELEOP`, initial STOP |
+| P1.5-T05 | Hold `UP` 2 s then release | Repeated simulated FORWARD while held, STOP on release |
+| P1.5-T06 | Hold `UP`, then cut control-command updates while heartbeat continues | STOP within configured **motion lease**; remains TELEOP |
+| P1.5-T07 | Disconnect Wi-Fi / kill browser process during motion | STOP after command lease, then `TELEOP → IDLE` after session expiry |
+| P1.5-T08 | Press Release Controller | Immediate STOP, session invalidated, returns to IDLE |
+| P1.5-T09 | Connect a second phone while first is active | Second cannot issue movement; first retains authority |
+| P1.5-T10 | Set simulated front distance to 5 cm, hold UP | FORWARD rejected and STOP logged |
+| P1.5-T11 | Trigger mock in IDLE, connect web remote before TTS completes | C++ enters TELEOP; late TTS completion ignored |
+| P1.5-T12 | Try malformed session, stale seq or unknown command | HTTP rejects; no FSM motor action |
+| P1.5-T13 | Stay connected without movement input for 10 s | Connection remains TELEOP via heartbeat; motors remain STOP |
+| P1.5-T14 | Restart server | Old session IDs are no longer accepted; fresh pairing works |
+| P1.5B-T01 | **Optional BLE:** claim from supported phone | Valid BLE claim leads to TELEOP; raw OS pairing alone does not |
+| P1.5B-T02 | **Optional BLE:** disconnect mid-motion | Motion stops, then lease expires back to IDLE |
+| P1.5B-T03 | **Optional BLE:** Wi-Fi controller is already active | BLE claim denied until existing controller releases or times out |
+
+## 13. Definition of done
+
+**Phase 1.5A is complete when:**
+
+- A real phone opens the controller page after scanning the QR and sends authenticated control commands to the **C++ Phase 1 FSM**.
+- The browser's *Connected* indication corresponds to an active server-side session (not merely a scanned URL).
+- Mode switching, press/hold commands, release STOP, heartbeat timeout, single-owner restriction and simulated ultrasonic protection work.
+- The robot logic continues to update when the webpage is disconnected or slow.
+- P1.5-T01 through P1.5-T14 pass; no camera, real TTS, BLE or STM32 is required.
+
+**Phase 1.5B is complete separately only if** BLE device selection, session claims, commands, disconnect behavior and ownership checks are demonstrated on a real supported phone. Do not claim it works without actual BLE hardware/browser testing.
+
+## 14. Handoff to Phase 2 (do not change its binary contract)
+
+- `RobotController` and C++ FSM remain in charge of `controller_connected` and `robot_state`.
+- Phase 2 shared-memory fields at **byte offset 20** (`controller_connected`) and **24** (`robot_state`) remain C++-owned; the web server updates the FSM, **then C++ publishes the resulting state** to shared memory.
+- Python OpenCV and TTS workers **must not** take controller ownership or write these fields.
+- Web commands stay on the C++ HTTP/BLE adapter: do not mix JSON network commands into binary shared memory.
+- No change to existing FSM states, speech IDs or mock behavior is required; Phase 1.5 replaces simulated manual `connect` and movement input with real phone events.
+
+## 15. Suggested repository additions
+
+```text
+trashtalk/
+├── src/
+│   ├── main.cpp                    # Existing Phase 1 FSM loop
+│   ├── robot_controller.cpp        # Existing FSM owner
+│   ├── web_server.cpp              # NEW: HTTP API and static UI hosting
+│   ├── controller_session.cpp      # NEW: pairing, active driver, leases
+│   └── controller_event_queue.cpp  # NEW: thread-safe input adapter
+├── include/
+│   ├── web_server.hpp
+│   ├── controller_session.hpp
+│   └── controller_event_queue.hpp
+├── web/
+│   ├── index.html
+│   ├── controller.js
+│   └── style.css
+├── tools/
+│   └── show_pair_qr.sh             # Optional QR-display helper
+└── tests/
+    └── web_controller_tests.md
+```
+
+**Build-order rule:** Implement the QR/Wi-Fi remote first, then Phase 2 Python IPC, Phase 3 vision and Phase 4 voice/face/lid. The software-only robot should already be remotely controllable before computer vision is connected.
 
 ---
 
 <!-- PHASE 2 -->
 
-# Phase 2 PRD — C++ ↔ Python Shared-Memory Communication
+# Phase 2 PRD — Standalone Python OpenCV Object Detector
 
-**Phase goal:** Replace simulated Python events with working communication between a **nonblocking** C++ main controller and small Python worker processes.
+**Phase goal:** A standalone camera service that reports a **stable object-present flag**, validated before it is wired into the robot.
 
-**Prerequisite:** Phase 1 FSM passes its acceptance tests.  
-**Phase output:** C++ FSM + Python stub workers communicating through one documented Linux shared-memory block.
-
-## 1. User story
-
-> As the developer, I want C++ to send speech requests and read camera/voice statuses without waiting for Python, so that the central FSM remains responsive even when a Python service is slow, late or unavailable.
-
-## 2. Scope
-
-**In scope:** Linux interprocess shared memory, a small binary data contract, short read/write locks, worker start/restart, detection level exchange, request IDs, completion IDs, cancellation, error and timeout handling, simple simulated Python workers.
-
-**Not in scope:** Real camera frames, actual audio output, actual facial animation, physical STM32 UART, network-based message brokers, ROS.
-
-## 3. Ownership and process model
-
-```text
-      ┌──────────────────────┐
-      │ main (C++ process)   │
-      │ controls FSM         │
-      │ update: ~20 Hz       │
-      └───────────┬──────────┘
-                  │
-    Linux mmap + flock, /dev/shm/trashtalk_v1
-                  │
-          ┌───────┴────────┐
-          │                │
- ┌────────▼────────┐ ┌─────▼──────────┐
- │ vision_stub.py  │ │ tts_stub.py    │
- │ object level    │ │ acknowledge    │
- │ / heartbeat     │ │ speech request │
- └─────────────────┘ └────────────────┘
-```
-
-C++ is the sole owner of FSM state. Python never writes `robot_state`, `controller_connected`, `lid_mode` or `face_mode`. C++ never writes `object_present`, `vision_heartbeat` or `tts_status`. Each field has one logical owner, and **all reads and writes are protected by the same short-lived process lock**.
-
-## 4. Chosen minimal IPC implementation
-
-Use a **Linux shared-memory file mapped with `mmap()`**:
-
-- Path: `/dev/shm/trashtalk_v1` (tmpfs on Linux; single machine only).
-- Size: **512 bytes**, little-endian binary format.
-- C++: `open`/`ftruncate`/`mmap`; Python: `open`/`mmap.mmap` and `struct`.
-- Lock: `flock(fd, LOCK_EX)` for writes and `flock(fd, LOCK_SH)` for reads, released immediately after copying a snapshot.
-- **Never** hold the lock while running OpenCV, TTS, `sleep`, terminal input, any external API or a blocking device operation.
-- The C++ process initializes the block and is its lifecycle owner; Python connects to the existing block. Restart the C++ owner to reset the IPC session.
-
-This is one simple implementation choice, not a claim that shared memory is mandatory or superior to sockets in general. It matches the architecture chosen for this project.
-
-### Binary contract: v1
-
-The first 64 bytes are **16 unsigned 32-bit integers**, followed by a fixed UTF-8 speech buffer. Offsets are **byte offsets** from the start of the mapped region. All integer values use little-endian (`<I` in Python). Suggested C++ representation is `std::uint32_t fields[16]` rather than a compiler-dependent packed struct.
-
-| Byte offset | Field / type | Writer | Semantics |
-|---:|---|---|---|
-| 0 | `magic : uint32` | C++ init | Hex `0x4B4C5454` identifies protocol block |
-| 4 | `version : uint32` | C++ init | Constant `1` |
-| 8 | `cpp_heartbeat : uint32` | C++ | Increment every main-loop tick |
-| 12 | `vision_heartbeat : uint32` | Vision Python | Increment after each processed camera/sample frame |
-| 16 | `object_present : uint32` | Vision Python | `0` absent, `1` stable detection |
-| 20 | `controller_connected : uint32` | C++ | `0` autonomous, `1` manual |
-| 24 | `robot_state : uint32` | C++ | `0 IDLE`, `1 TELEOP`, `2 MOCKING`, `3 COOLDOWN` |
-| 28 | `tts_request_id : uint32` | C++ | Monotonically increasing request number; `0` means none |
-| 32 | `tts_completed_id : uint32` | TTS Python | ID of latest finished/failed/canceled request |
-| 36 | `tts_status : uint32` | TTS Python | `0 idle`, `1 playing`, `2 done`, `3 error`, `4 canceled` |
-| 40 | `tts_cancel_id : uint32` | C++ | Set to the active request ID to cancel it |
-| 44 | `face_mode : uint32` | C++ | `0 neutral`, `1 angry`, `2 talking` |
-| 48 | `lid_mode : uint32` | C++ | `0 closed`, `1 open` (mock until Phase 5) |
-| 52 | `speech_text_length : uint32` | C++ | Number of valid UTF-8 bytes in buffer, `0…255` |
-| 56 | `reserved_0 : uint32` | C++ init | `0` |
-| 60 | `reserved_1 : uint32` | C++ init | `0` |
-| 64–319 | `speech_text : bytes[256]` | C++ | UTF-8 phrase bytes; ignore bytes beyond `speech_text_length` |
-| 320–511 | `reserved : bytes[192]` | C++ init | `0`; future use |
-
-**No pointer values go into shared memory.** Pointers from one process are not meaningful in another. Python and C++ agree on byte lengths, field IDs and the above offsets.
-
-## 5. Producer/consumer rules
-
-### Vision → C++
-
-1. Python writes `object_present` and increments `vision_heartbeat` while holding the lock.
-2. C++ copies the shared block snapshot under lock, then releases lock.
-3. C++ updates its Phase 1 latch based on the `object_present` **level**. Do not mock every time a heartbeat increments.
-4. If `vision_heartbeat` hasn't changed for more than a configurable timeout (default 2 seconds), report `VISION_STALE` and treat object detection as unavailable; do **not** interpret old `1` data as a new event.
-
-### C++ → TTS Python
-
-1. C++ selects phrase, writes `speech_text`, `speech_text_length`, and increases `tts_request_id` **in one locked transaction**.
-2. Python detects a request ID different from its last handled ID and copies the phrase while holding lock, then releases the lock.
-3. Python writes `tts_status=1 (playing)` and asynchronously simulates processing (no blocking of C++).
-4. On completion, Python atomically writes `tts_completed_id=<request_id>` and `tts_status=2 (done)`; use `3` for error.
-5. C++ accepts completion **only when** `tts_completed_id == current_active_request_id`.
-6. If TELEOP preempts MOCKING, C++ sets `tts_cancel_id` to the active request ID and invalidates it for the FSM immediately. Python eventually publishes canceled status; any delayed completion is ignored.
-
-### Startup and restart behavior
-
-- The C++ process creates/initializes the mapping with `magic`/`version=1` before Python workers start. A Python worker must refuse mismatching magic/version.
-- TTS worker may start late. C++ will not freeze while waiting; a speech timeout returns FSM to COOLDOWN.
-- If vision restarts and writes a new heartbeat, the controller can resume reading it.
-- A freshly started TTS worker uses the currently shared request ID as its baseline unless the developer explicitly starts a new request, preventing replay of an old command.
-- Since `flock` locks the mapped file descriptor, a process exit releases the lock automatically.
-
-## 6. Requirements
-
-| ID | Requirement |
-|---|---|
-| P2-R01 | C++ main loop continues ticking while Python simulates an 8-second speech request. |
-| P2-R02 | No busy-waiting with 100% CPU just to detect a new shared-memory value; use a modest polling cadence (e.g. 20–50 ms). |
-| P2-R03 | A request ID must increase once per new TTS request and must never be reused within a single running session. |
-| P2-R04 | Python must not overwrite C++-owned fields and vice versa. |
-| P2-R05 | All short shared-memory reads and writes use the same `flock` discipline. |
-| P2-R06 | Invalid magic/version and malformed speech length are rejected and logged. |
-| P2-R07 | A speech request must not be replayed due to repeated reads or a worker restart. |
-| P2-R08 | C++ detects stalled camera updates and prevents stale object detection from retriggering mocking. |
-| P2-R09 | Crashed or absent Python processes cannot freeze the robot's main loop. |
-| P2-R10 | There is an explicit cancel path for controller takeover and an explicit timeout path for TTS failure. |
-
-## 7. Development tasks
-
-1. Add `SharedMemory` C++ wrapper with create/open, read snapshot, write selected fields and cleanup.
-2. Add Python `ipc.py` with matching constants, offsets, locking helpers and validation.
-3. Add `vision_stub.py` toggling `object_present` through timed simulated scenarios.
-4. Add `tts_stub.py` that acknowledges and completes requests after a configurable simulated delay.
-5. Replace Phase 1 manually typed `tts_done` with shared TTS completion when in integration mode. Keep the manual testing adapter available.
-6. Make mock logs include request ID and relevant state.
-
-## 8. Acceptance tests
-
-| Test | Procedure | Pass condition |
-|---|---|---|
-| P2-T01 | Start C++ alone | FSM runs; missing Python is logged, no crash |
-| P2-T02 | Start Python vision after C++ | C++ reads new stable object flags |
-| P2-T03 | Simulate 8 s TTS request | C++ heartbeat continues increasing during wait |
-| P2-T04 | Read same `tts_request_id` repeatedly | Python processes it once |
-| P2-T05 | Force manual takeover during mock | C++ enters TELEOP, sends cancel, ignores stale completion |
-| P2-T06 | Kill TTS worker while playing | C++ times out, cleans mock animation and keeps running |
-| P2-T07 | Kill/restart vision worker | Heartbeat staleness detected; new updates resume without crash |
-| P2-T08 | Send phrase with invalid oversized length | Worker refuses request safely |
-| P2-T09 | Run 100 request/response cycles | Each request gets at most one accepted completion and no unintended double mocking |
-| P2-T10 | Mismatched protocol version | Worker reports mismatch and does not corrupt fields |
-
-## 9. Definition of done
-
-C++ and Python exchange detection and speech events successfully using one shared-memory contract. A slow or crashed Python process cannot block `RobotController::update()`. All P2 tests pass before introducing actual OpenCV or TTS.
-
-## 10. Technical guardrails
-
-- This phase is **Linux-specific**. Windows simulation can keep using the Phase 1 console adapter.
-- Shared memory is local IPC; do not use it to communicate with STM32 or a remote phone.
-- Speech text is 255 **UTF-8 bytes maximum**, not necessarily 255 characters.
-- Later enhancements (binary queues, message brokers, network controllers) are unnecessary for this toy demonstration.
-
-
-
----
-
-<!-- PHASE 3 -->
-
-# Phase 3 PRD — Python OpenCV Object Detection
-
-**Phase goal:** Replace simulated camera inputs with an actual camera service that reports a **stable object-present flag** to the C++ FSM.
-
-**Prerequisites:** Phases 1 and 2 pass.  
-**Phase output:** `vision_service.py` using OpenCV and shared memory, validated in a predictable demo environment.
+**Prerequisites:** Phase 1 passes.  
+**Phase output:** `python/vision_service.py` using OpenCV, validated on recorded clips plus a live camera, with a calibration mode. No shared memory yet.
 
 ## 1. User story
 
@@ -514,29 +727,65 @@ C++ and Python exchange detection and speech events successfully using one share
 
 ## 2. Important scope clarification
 
-The source proposal calls for detecting objects on the floor and later verifying rubbish with Gemini/LMM. The **agreed toy version** does not identify all types of rubbish and does not call Gemini. This phase therefore detects **selected demo targets** under controlled floor, lighting and camera conditions. A simple OpenCV image-processing pipeline cannot reliably identify any arbitrary object as rubbish while the camera moves.
+The source proposal calls for detecting objects on the floor. The **agreed toy version** does not identify all types of rubbish and does not call Gemini. This phase therefore detects **selected demo targets** under controlled floor, lighting and camera conditions. A simple OpenCV image-processing pipeline cannot reliably identify arbitrary rubbish while the camera moves.
 
 For a quick, testable implementation, choose a **high-contrast demo object**, such as a brightly colored bottle or wrapper, and detect it in a region of interest (ROI) corresponding to the floor. Other objects may be ignored or mistaken for the target; that limitation is documented, not concealed.
 
-## 3. Functional requirements
+**No classification and no "pairing" of object types with specific clips in this phase.** The detector produces one debounced level (`object_present`); clip selection is the C++ shuffle bag from Phase 1. A per-class `object_class_id` extension is possible later but is out of scope through Phase 4.
+
+## 3. Why standalone first (phase-order decision)
+
+The detection flag is what drives the FSM, so the detector is **validated on its own before shared memory exists**. The original plan validated the camera pipeline through Python stub workers; that is replaced by validating the real detector first and letting Phase 3 connect it.
+
+**Order of work:**
+
+1. Detection logic on **recorded clips** (reproducible, no camera needed).
+2. Calibration mode on the **live camera**.
+3. A throwaway console bridge feeds the Phase 1 FSM.
+4. Phase 3 replaces the bridge with shared memory.
+
+## 4. Architecture: detection logic separated from output sinks
+
+The detector core (frame → mask → contour → debounce counters) must not know where its output goes. Sinks are thin adapters:
+
+| Sink | Phase | Behavior |
+|---|---|---|
+| Log | 2 | Print debounce transitions with timestamps |
+| Preview window | 2 | Draw ROI, bounding box, mask and status text; disable for headless use |
+| **Console emitter** (`--emit-console`) | 2 (throwaway bridge) | Print `object 1` / `object 0` on published level changes, for piping into `./trashtalk` |
+| Shared memory | 3 | Write `object_present` + `vision_heartbeat` under the flock |
+
+Phase 3 adds one sink and **does not touch the detection code**. The console bridge is **deleted from the demo path** once shared memory works (it may remain in the repo as a testing aid).
+
+### Throwaway bridge (Phase 2 only)
+
+```sh
+python3 python/vision_service.py --emit-console | ./build/trashtalk
+```
+
+The emitter prints exactly the Phase 1 console grammar (`object 1`, `object 0`) on debounce transitions. This validates the flag against the real FSM without stubs, without shared memory, and without new C++ code.
+
+## 5. Functional requirements
 
 | ID | Requirement |
 |---|---|
-| P3-R01 | Open the camera and process frames in a loop independent of C++ main FSM. |
-| P3-R02 | Optionally resize frames to a manageable resolution (default target: 640×480 or lower if needed). |
-| P3-R03 | Restrict detection to a configurable lower-frame ROI intended to cover the floor area. |
-| P3-R04 | Use a simple configurable OpenCV method (initially HSV color mask + contour size filter) suitable for the chosen demo object. |
-| P3-R05 | Mark `raw_detected=1` only when a candidate contour meets minimum area and any chosen shape/ROI criteria. |
-| P3-R06 | Convert raw detections to a **debounced** `object_present` level, not one event per frame. |
-| P3-R07 | Write `object_present` and increment `vision_heartbeat` under the shared lock after each frame decision. |
-| P3-R08 | Offer a debug preview drawing ROI, bounding box and status text; allow preview to be disabled for headless Pi. |
-| P3-R09 | Log camera-open failure and exit cleanly; C++ handles stale vision heartbeat rather than getting stuck. |
-| P3-R10 | Object persistence or one-frame tracking loss must not generate a repeated mock after cooldown. |
+| P2-R01 | Open the camera (or a recorded clip file) and process frames in a loop independent of the C++ FSM. |
+| P2-R02 | Optionally resize frames to a manageable resolution (default target: 640×480 or lower if needed). |
+| P2-R03 | Restrict detection to a configurable lower-frame ROI intended to cover the floor area. |
+| P2-R04 | Use a simple configurable OpenCV method (initially HSV color mask + contour size filter) suitable for the chosen demo object. |
+| P2-R05 | Mark a raw detection only when a candidate contour meets minimum area and any chosen shape/ROI criteria. |
+| P2-R06 | Convert raw detections to a **debounced** `object_present` level, not one event per frame. |
+| P2-R07 | Publish the debounced level to the selected sink after each frame decision. |
+| P2-R08 | Offer a debug preview drawing ROI, bounding box and status text; allow preview to be disabled for headless Pi. |
+| P2-R09 | Log camera-open failure and exit cleanly; the C++ side later handles staleness rather than getting stuck. |
+| P2-R10 | Object persistence or one-frame tracking loss must not generate a repeated mock after cooldown. |
+| P2-R11 | Accept a **recorded clip** as input instead of the camera, so detection is testable deterministically without hardware. |
+| P2-R12 | Provide a **calibration mode** that shows the live HSV mask and lets thresholds/ROI be tuned without editing core logic. |
 
-## 4. Detection pipeline
+## 6. Detection pipeline
 
 ```text
-Camera frame
+Input frame (camera or clip)
   → resize (optional)
   → crop floor ROI
   → BGR-to-HSV
@@ -546,13 +795,13 @@ Camera frame
   → filter by minimum contour area
   → raw_detected (bool)
   → debounce / latch
-  → shared object_present (0 or 1)
-  → C++ FSM performs MOCKING decision
+  → object_present (0 or 1)
+  → selected sink (log / preview / console / Phase 3 shm)
 ```
 
 No navigation commands originate from OpenCV. It reports information only; **C++ decides what to do**.
 
-## 5. Debounced level logic
+## 7. Debounced level logic
 
 Use two simple counters and one latched output. Example **starting values**, configurable after testing:
 
@@ -575,14 +824,14 @@ else:
     if negatives >= CLEAR_FRAMES:
         object_present = False
 
-publish(object_present, increment_vision_heartbeat=True)
+publish(object_present)   # to the selected sink
 ```
 
 This addresses single-frame flicker. It does **not** give the object a permanent identity; after genuinely leaving the field of view and returning, it can be treated as a new event. That is acceptable for this toy.
 
-## 6. Runtime behavior by robot mode
+## 8. Runtime behavior by robot mode
 
-| C++ FSM state | Python camera service | C++ reaction |
+| C++ FSM state | Python detector | C++ reaction |
 |---|---|---|
 | IDLE | Capture and publish debounced flag | Newly armed object can start MOCKING |
 | MOCKING | May continue capture/publish | Must not retrigger while active |
@@ -591,10 +840,12 @@ This addresses single-frame flicker. It does **not** give the object a permanent
 
 Keeping the camera running independently is simpler than stopping/reopening the camera on every transition. No ROS coordination is needed.
 
-## 7. Configuration
+## 9. Configuration
 
 ```text
 CAMERA_INDEX          default 0 (or actual Pi camera device/pipeline)
+CLIP_PATH             optional input clip instead of camera (recorded test footage)
+CALIBRATE             flag: show mask/HSV tuning view, ignore debounce for display
 FRAME_WIDTH           default 640
 FRAME_HEIGHT          default 480
 TARGET_FPS            initial target 10; tune to hardware
@@ -604,77 +855,281 @@ MIN_CONTOUR_AREA      calibrated against resolution and target distance
 DETECT_FRAMES         default 3
 CLEAR_FRAMES          default 5
 SHOW_PREVIEW          true on desktop, false on headless Pi
+SINK                  log | preview | console | shm (shm added in Phase 3)
 ```
 
 Treat FPS as a prototype goal, not a performance guarantee for every Raspberry Pi configuration. Camera Module 3 may require an appropriate camera backend rather than `cv2.VideoCapture(0)`; test the available camera stack before demo day.
 
-## 8. Acceptance tests
+## 10. Acceptance tests
 
 | Test | Setup | Pass condition |
 |---|---|---|
-| P3-T01 | Camera on, empty controlled floor | `object_present` stays `0` in most frames |
-| P3-T02 | Place the selected demo target in ROI | Debounced `object_present` becomes `1` |
-| P3-T03 | Keep target stationary for 30 s | One stable `1` level; C++ triggers no repeated mocking |
-| P3-T04 | Cover target for 1–2 frames | Output does not drop to `0` if `CLEAR_FRAMES=5` |
-| P3-T05 | Remove target for at least 5 frames | Output returns to `0`, rearming future detection |
-| P3-T06 | Place target again after cooldown | One new mock trigger is possible |
-| P3-T07 | Connect controller with target visible | Robot remains in TELEOP; no autonomous mock trigger |
-| P3-T08 | Disconnect camera | Vision worker reports failure; C++ detects heartbeat timeout |
-| P3-T09 | Perform 10 placements at known demo positions | **Development target:** at least 8/10 cause detection within a few processed frames |
-| P3-T10 | Perform 10 no-target checks in demo conditions | **Development target:** no more than 2/10 false triggers |
+| P2-T01 | Run detector on a recorded **empty-floor clip** | Published level stays `0` throughout |
+| P2-T02 | Run detector on a recorded clip containing the demo target in ROI | Debounced level becomes `1` a few frames after appearance |
+| P2-T03 | Live camera, empty controlled floor | Level stays `0` |
+| P2-T04 | Live camera, place target in ROI | Debounced level becomes `1` |
+| P2-T05 | Cover target for 1–2 frames | Output does not drop to `0` with `CLEAR_FRAMES=5` |
+| P2-T06 | Remove target for at least 5 frames | Output returns to `0`, re-arming future detection |
+| P2-T07 | `--emit-console` piped into `./build/trashtalk`, target placed | FSM logs `IDLE → MOCKING` once; STOP |
+| P2-T08 | Same bridge, target kept visible through MOCKING/COOLDOWN | No repeated trigger; re-arms only after confirmed absence |
+| P2-T09 | Same bridge, controller connect with target visible | Robot stays in TELEOP; no autonomous mock |
+| P2-T10 | Calibration mode: tune HSV for a new object color | Mask preview shows clean segmentation; values saved to config |
+| P2-T11 | 10 placements at known demo positions | **Development target:** at least 8/10 cause detection within a few processed frames |
+| P2-T12 | 10 no-target checks in demo conditions | **Development target:** no more than 2/10 false triggers |
 
 Detection targets in tests are **proposed acceptance thresholds** for a college demonstration, not measured results. Report actual measured counts rather than presenting targets as achievements.
 
-## 9. Deliverables and definition of done
+## 11. Deliverables and definition of done
 
-- `python/vision_service.py` reads the real camera and uses `python/ipc.py` from Phase 2.
+- `python/vision_service.py` with detection logic independent of sinks.
+- Sinks: log, preview, and the `--emit-console` throwaway bridge.
+- Clip input + calibration mode work without touching the camera.
 - A configuration file or constants allow calibrating target color and ROI without editing core logic.
-- A short test log or video demonstrates stable detection and absence rearming.
-- Existing C++ mode switches and cooldown still work without code changes to the Python vision algorithm.
+- A short test log or video demonstrates stable detection and absence re-arming.
+- The Phase 1 FSM triggers exactly once via the console bridge.
 
-## 10. Known limitations
+## 12. Known limitations
 
 - A moving camera changes the visible background and light conditions; tune and demonstrate under conditions where this detector is reliable.
 - HSV masks detect appearance, not semantics; the detected item is not necessarily rubbish.
 - A single camera ROI cannot guarantee robust depth, obstacle clearance or collision prevention.
-- Tracking distinct objects is **not** required. This is deliberate scope control to keep the project manageable.
+- Tracking distinct objects or classifying rubbish types is **not** required. This is deliberate scope control to keep the project manageable.
 
+---
 
+<!-- PHASE 3 -->
+
+# Phase 3 PRD — Shared Memory IPC: Vision Flag First, then Audio Clips
+
+**Phase goal:** Connect the Phase 2 detector and a Python audio playback service to the C++ controller through one documented Linux shared-memory block, keeping the C++ loop **nonblocking**.
+
+**Prerequisite:** Phase 1 FSM and Phase 2 detector pass their acceptance tests.  
+**Phase output:** C++ FSM + Phase 2 detector + `audio_service.py` communicating through `/dev/shm/trashtalk_v1`.
+
+## 1. User story
+
+> As the developer, I want the detector's flag and audio requests to flow through shared memory so the central FSM stays responsive even when a Python service is slow, late, crashed or unavailable.
+
+## 2. Milestones (in order)
+
+The original phase plan delivered the whole IPC contract at once with stub workers. It is now split so the flag that actually drives the FSM is validated first:
+
+| Milestone | Scope | Definition of done |
+|---|---|---|
+| **A — vision flag** | Detector's `object_present` + `vision_heartbeat` go through shm; the Phase 2 `--emit-console` bridge is removed from the demo path | FSM triggers identically via shm and via the old console bridge; staleness handled |
+| **B — audio path** | `audio_service.py` plays pre-recorded clips; request/completion/cancel IDs work; per-clip timeouts | Full mocking sequence works end-to-end with real audio; failures recover |
+
+Milestone A adds the shm **sink** to the Phase 2 detector (detection logic untouched). Milestone B adds the audio fields and service.
+
+## 3. Ownership and process model
+
+```text
+      ┌──────────────────────────┐
+      │ main (C++ process)       │
+      │ controls FSM, owns bag   │
+      │ update: ~20 Hz           │
+      └───────────┬──────────────┘
+                  │
+    Linux mmap + flock, /dev/shm/trashtalk_v1
+                  │
+          ┌───────┴────────────────┐
+          │                        │
+ ┌────────▼─────────┐  ┌───────────▼──────────────┐
+ │ vision_service.py│  │ audio_service.py         │
+ │ object level /   │  │ aplay pre-recorded clip  │
+ │ heartbeat        │  │ status / completed ID    │
+ └──────────────────┘  └──────────────────────────┘
+```
+
+C++ is the sole owner of FSM state. Python never writes `robot_state`, `controller_connected`, `lid_mode` or `face_mode`. C++ never writes `object_present`, `vision_heartbeat` or `audio_status`. Each field has one logical owner, and **all reads and writes are protected by the same short-lived process lock**.
+
+## 4. Chosen minimal IPC implementation
+
+Use a **Linux shared-memory file mapped with `mmap()`**:
+
+- Path: `/dev/shm/trashtalk_v1` (tmpfs on Linux; single machine only).
+- Size: **512 bytes**, little-endian binary format.
+- C++: `open`/`ftruncate`/`mmap`; Python: `open`/`mmap.mmap` and `struct`.
+- Lock: `flock(fd, LOCK_EX)` for writes and `flock(fd, LOCK_SH)` for reads, released immediately after copying a snapshot.
+- **Never** hold the lock while decoding frames, spawning `aplay`, sleeping, processing terminal input, or any blocking operation.
+- The C++ process initializes the block and is its lifecycle owner; Python connects to the existing block. Restart the C++ owner to reset the IPC session.
+
+This is one simple implementation choice, not a claim that shared memory is superior to sockets in general. It matches the architecture chosen for this project. (ROS was considered and rejected: a few integers on one machine do not justify a middleware stack.)
+
+### Binary contract: v1
+
+The first 64 bytes are **16 unsigned 32-bit integers**, followed by a reserved region. Offsets are **byte offsets** from the start of the mapped region. All integer values use little-endian (`<I` in Python). Suggested C++ representation is `std::uint32_t fields[16]` rather than a compiler-dependent packed struct.
+
+Changes from the originally drafted contract: `tts_*` fields are renamed `audio_*`, and the 256-byte speech text buffer is retired — shared memory carries a **`clip_id`**, not text.
+
+| Byte offset | Field / type | Writer | Semantics |
+|---:|---|---|---|
+| 0 | `magic : uint32` | C++ init | Hex `0x4B4C5454` identifies protocol block |
+| 4 | `version : uint32` | C++ init | Constant `1` |
+| 8 | `cpp_heartbeat : uint32` | C++ | Increment every main-loop tick |
+| 12 | `vision_heartbeat : uint32` | Vision Python | Increment after each processed frame |
+| 16 | `object_present : uint32` | Vision Python | `0` absent, `1` stable detection |
+| 20 | `controller_connected : uint32` | C++ | `0` autonomous, `1` manual |
+| 24 | `robot_state : uint32` | C++ | `0 IDLE`, `1 TELEOP`, `2 MOCKING`, `3 COOLDOWN` |
+| 28 | `audio_request_id : uint32` | C++ | Monotonically increasing request number; `0` means none |
+| 32 | `audio_completed_id : uint32` | Audio Python | ID of latest finished/failed/canceled request |
+| 36 | `audio_status : uint32` | Audio Python | `0 idle`, `1 playing`, `2 done`, `3 error`, `4 canceled` |
+| 40 | `audio_cancel_id : uint32` | C++ | Set to the active request ID to cancel it |
+| 44 | `face_mode : uint32` | C++ | `0 neutral`, `1 angry`, `2 talking` |
+| 48 | `lid_mode : uint32` | C++ | `0 closed`, `1 open` (mock until Phase 5) |
+| 52 | `reserved_0 : uint32` | C++ init | `0` (former `speech_text_length`) |
+| 56 | **`clip_id : uint32`** | C++ | Which clip to play, from `config/clips.csv` |
+| 60 | `reserved_1 : uint32` | C++ init | `0` |
+| 64–511 | `reserved : bytes[448]` | C++ init | `0` (former speech text buffer + tail; future use) |
+
+**No pointer values and no variable-length text go into shared memory.** The clip manifest maps IDs to files and durations in ordinary config files that both sides can read directly.
+
+### Clip manifest: `config/clips.csv`
+
+```csv
+id,file,duration_ms
+1,woi_ada_sampah.wav,2100
+2,itu_sampah_bukan_pajangan.wav,1800
+3,aku_tempat_sampah.wav,2400
+```
+
+- Both C++ and Python load the same CSV at startup.
+- C++ uses `duration_ms` for the per-clip timeout; Python uses it only for validation.
+- Python **refuses to start** if a clip file is missing or the manifest does not match what C++ loaded (mismatched IDs, durations or count) — fail fast, never half-start.
+
+## 5. Producer/consumer rules
+
+### Vision → C++ (Milestone A)
+
+1. Detector writes `object_present` and increments `vision_heartbeat` under lock after each frame decision.
+2. C++ copies the shared block snapshot under lock, then releases lock.
+3. C++ updates its Phase 1 latch based on the `object_present` **level**. Do not mock every time a heartbeat increments.
+4. If `vision_heartbeat` hasn't changed for more than a configurable timeout (default 2 seconds), report `VISION_STALE` and treat object detection as unavailable; do **not** interpret old `1` data as a new event.
+
+### C++ → Audio Python (Milestone B)
+
+1. C++ enters `MOCKING`, draws the next clip from its **shuffle bag**, writes `clip_id` and increases `audio_request_id` **in one locked transaction**.
+2. Python detects a request ID different from its last handled ID, copies `clip_id` under lock, resolves it via the manifest, releases the lock.
+3. Python sets `audio_status=1 (playing)` and launches `aplay` (or the configured backend) asynchronously.
+4. On completion, Python atomically writes `audio_completed_id=<request_id>` and `audio_status=2 (done)`; use `3` for error.
+5. C++ accepts completion **only when** `audio_completed_id == current_active_request_id`.
+6. If TELEOP preempts MOCKING, C++ sets `audio_cancel_id` to the active request ID and invalidates it for the FSM immediately. Python eventually publishes canceled status; any delayed completion is ignored.
+
+### Shuffle bag (C++-owned, built on the Phase 1 codebase)
+
+C++ selects `clip_id`; selection logic is pure C++ and was unit-tested from the console with a seeded RNG before any audio existed:
+
+- A clip **cannot repeat until every clip in the set has played** (bag of unplayed IDs; reshuffle on exhaustion).
+- **No back-to-back repeat** across the reshuffle boundary (the last clip of the previous cycle is not the first of the next).
+- **Canceled** requests return the clip to the bag — a takeover mid-clip must not burn a clip nobody heard.
+- **Error or timeout consumes** the clip, so a broken file cannot loop forever.
+- An **explicitly requested ID** (manual `say <id>`) does **not** consume the bag.
+
+### Startup and restart behavior
+
+- The C++ process creates/initializes the mapping with `magic`/`version=1` before Python workers start. A Python worker must refuse mismatching magic/version.
+- Audio worker may start late. C++ will not freeze while waiting; the per-clip timeout returns FSM to COOLDOWN.
+- If vision restarts and writes a new heartbeat, the controller can resume reading it.
+- A freshly started audio worker uses the currently shared request ID as its baseline unless the developer explicitly starts a new request, preventing replay of an old command.
+- Since `flock` locks the mapped file descriptor, a process exit releases the lock automatically.
+
+## 6. Audio backend
+
+- **Default:** `aplay` (ALSA) playing WAV files — lowest latency on the Pi.
+- **Conversion:** mp4/m4a sources are converted to WAV offline when building the manifest (one-time step, documented in README); the service only plays WAV at runtime.
+- **Mock backend:** sleeps `duration_ms` — for speaker-free tests and CI.
+- Backend selection is configuration; the C++ FSM and contract do not change between backends.
+
+## 7. Requirements
+
+| ID | Requirement |
+|---|---|
+| P3-R01 | C++ main loop continues ticking while Python plays a full-length clip. |
+| P3-R02 | No busy-waiting with 100% CPU just to detect a new shared-memory value; use a modest polling cadence (e.g. 20–50 ms). |
+| P3-R03 | A request ID must increase once per new audio request and must never be reused within a single running session. |
+| P3-R04 | Python must not overwrite C++-owned fields and vice versa. |
+| P3-R05 | All short shared-memory reads and writes use the same `flock` discipline. |
+| P3-R06 | Invalid magic/version and unknown `clip_id` are rejected and logged. |
+| P3-R07 | A request must not be replayed due to repeated reads or a worker restart. |
+| P3-R08 | C++ detects stalled camera updates and prevents stale object detection from retriggering mocking. |
+| P3-R09 | Crashed or absent Python processes cannot freeze the robot's main loop. |
+| P3-R10 | There is an explicit cancel path for controller takeover and an explicit timeout path for playback failure. |
+| P3-R11 | Timeout is **per clip**: `duration_ms + 3 s`, not a fixed value. |
+| P3-R12 | The shuffle-bag invariants (no repeat before exhaustion, cancel-returns, error-consumes, explicit-ID-free) hold under a seeded RNG in unit tests. |
+| P3-R13 | Python refuses to start on a missing clip file or a manifest mismatch. |
+
+## 8. Development tasks
+
+1. Add `SharedMemory` C++ wrapper with create/open, read snapshot, write selected fields and cleanup (`shared_contract.hpp`, `shared_memory.cpp`).
+2. Add Python `ipc.py` with matching constants, offsets, locking helpers and validation.
+3. Milestone A: add the shm sink to `vision_service.py`; remove `--emit-console` from the demo path.
+4. Add `config/clips.csv` + manifest validation on both sides.
+5. Implement the shuffle bag in C++ (unit-testable from the console, seeded RNG) if not already merged from Phase 1.
+6. Milestone B: add `audio_service.py` (`aplay`/mock backend) reading `audio_request_id` + `clip_id`.
+7. Replace Phase 1 manually typed `tts_done` with shared audio completion when in integration mode. Keep the manual testing adapter available.
+8. Make mock logs include request ID, clip ID and relevant state.
+
+## 9. Acceptance tests
+
+| Test | Procedure | Pass condition |
+|---|---|---|
+| P3-T01 | Start C++ alone | FSM runs; missing Python is logged, no crash |
+| P3-T02 | Start detector after C++ (Milestone A) | C++ reads new stable object flags; FSM triggers identically to the console bridge |
+| P3-T03 | Simulate full-length clip playback | C++ heartbeat continues increasing during wait |
+| P3-T04 | Read same `audio_request_id` repeatedly | Python processes it once |
+| P3-T05 | Force manual takeover during playback | C++ enters TELEOP, sends cancel, ignores stale completion |
+| P3-T06 | Kill audio worker mid-clip | C++ times out at `duration_ms + 3 s`, cleans mock animation and keeps running |
+| P3-T07 | Kill/restart vision worker | Heartbeat staleness detected; new updates resume without crash |
+| P3-T08 | Send unknown `clip_id` / malformed manifest | Worker refuses request safely; startup aborts on mismatch |
+| P3-T09 | Run 100 request/response cycles | Each request gets at most one accepted completion and no unintended double mocking |
+| P3-T10 | Mismatched protocol version | Worker reports mismatch and does not corrupt fields |
+| P3-T11 | Seed shuffle bag, run full exhaustion cycle | No repeats before exhaustion; no back-to-back repeat across the boundary |
+| P3-T12 | Cancel active clip, then let bag run | Canceled clip is playable again before exhaustion; error/timeout consumes its clip |
+
+## 10. Definition of done
+
+C++ and Python exchange detection flags and audio playback state successfully using one shared-memory contract. A slow or crashed Python process cannot block `RobotController::update()`. All P3 tests pass before adding the face service.
+
+## 11. Technical guardrails
+
+- This phase is **Linux-specific**. Windows simulation can keep using the Phase 1 console adapter.
+- Shared memory is local IPC; do not use it to communicate with STM32 or a remote phone.
+- `clip_id` must exist in the manifest on both sides; a missing clip is a startup error, not a runtime surprise.
+- Later enhancements (binary queues, message brokers, network controllers) are unnecessary for this toy demonstration.
 
 ---
 
 <!-- PHASE 4 -->
 
-# Phase 4 PRD — Mocking Voice, Face Animation and Lid Movement
+# Phase 4 PRD — Face Animation and Lid Movement
 
-**Phase goal:** Complete a software-only TrashTalk interaction: detect → stop → speak → animate → cooldown → resume.
+**Phase goal:** Complete a software-only TrashTalk interaction: detect → stop → play clip → animate → cooldown → resume.
 
 **Prerequisites:** Phases 1–3 pass.  
-**Phase output:** Working Python voice service, visible animated face, and C++-driven simulated lid commands, fully integrated with the C++ FSM.
+**Phase output:** Visible animated face, and C++-driven simulated lid commands synchronized with clip playback, fully integrated with the C++ FSM.
 
 ## 1. User story
 
-> When TrashTalk sees a demo object in autonomous mode, I want it to stop, say a funny sarcastic line, make an expressive face and shake its lid like a mouth, then stop all animations and continue patrolling after a cooldown.
+> When TrashTalk sees a demo object in autonomous mode, I want it to stop, play a funny sarcastic clip, make an expressive face and shake its lid like a mouth, then stop all animations and continue patrolling after a cooldown.
 
-The goal is **fun, synchronized interaction**. Perfect lip synchronization, realistic facial emotion, generated comedy and production-level speech recognition are not requirements.
+The goal is **fun, synchronized interaction**. Perfect lip synchronization, realistic facial emotion and production-level polish are not requirements.
 
 ## 2. Functional scope
 
 ### Required
 
-- C++ chooses a phrase from a short predefined phrase list.
-- C++ enters `MOCKING`, commands simulated motors to STOP and sends one speech request with a unique ID.
-- Python receives the request from shared memory and speaks the text via a configurable TTS backend.
-- Python publishes `PLAYING`, `DONE`, `ERROR`, or `CANCELED` with the matching request ID.
+- The mocking **audio path already exists from Phase 3**: C++ draws a clip from the shuffle bag and publishes `audio_request_id` + `clip_id`; `audio_service.py` plays it.
+- C++ enters `MOCKING`, commands simulated motors to STOP and starts the audio request.
 - Face rendering shows at least **NEUTRAL**, **ANGRY** and **TALKING** expressions.
-- During active speech, the C++ main loop alternates simulated lid `OPEN`/`CLOSED` commands to create mouth-like motion.
-- Speech, face animation and lid simulation are **concurrent**, not executed as three sequential blocking tasks.
-- After speech completion/error/timeout, C++ commands lid CLOSED, face NEUTRAL, then enters COOLDOWN.
-- Controller takeover interrupts the autonomous mocking sequence and invalidates the old TTS completion.
-- TELEOP may submit an optional manual `say <text>` phrase via CLI; this does not create a new autonomous object-detection event.
+- While `audio_status=PLAYING`, the C++ main loop alternates simulated lid `OPEN`/`CLOSED` commands to create mouth-like motion.
+- Clip playback, face animation and lid simulation are **concurrent**, not executed as three sequential blocking tasks.
+- After playback completion/error/timeout, C++ commands lid CLOSED, face NEUTRAL, then enters COOLDOWN.
+- Controller takeover interrupts the mocking sequence, cancels the audio request and invalidates the old completion.
+- TELEOP may submit a manual `say recorded` (next bag clip) or `say <clip_id>` (explicit clip); an explicit ID **does not consume the bag**. Manual requests do not create a new autonomous object-detection event.
 
 ### Out of scope
 
+- Speech synthesis (TTS). Voice is entirely **pre-recorded clips** selected by the C++ shuffle bag.
 - Physical servo movement or final STM32 firmware; Phase 4 logs/state changes stand in for hardware outputs.
 - Real LCD wiring; face can be shown in a desktop preview/window and connected to a screen later.
 - Speech-to-text, natural conversation, cloud LMM/Gemini verification, dynamically generated insults.
@@ -685,55 +1140,42 @@ The goal is **fun, synchronized interaction**. Perfect lip synchronization, real
 ```text
 C++ FSM (authoritative)
   │
-  ├─ select preset phrase / manual phrase
+  ├─ draw clip_id from shuffle bag (Phase 1/3 logic)
   ├─ STOP mock motors
-  ├─ increment tts_request_id; write speech_text
+  ├─ increment audio_request_id; write clip_id          (Phase 3 contract)
   ├─ face_mode = ANGRY / TALKING
-  ├─ periodically alternate lid_mode OPEN/CLOSED while speaking
+  ├─ periodically alternate lid_mode OPEN/CLOSED while playing
   │
-  └─ shared-memory fields (Phase 2)
-       ├── Python tts_service.py
-       │     ├─ reads request and cancel IDs
-       │     ├─ starts nonblocking speech subprocess
-       │     └─ updates tts_status + completed ID
-       └── Python face_service.py
+  └─ shared-memory fields (Phase 3)
+       ├── Python audio_service.py        (already working)
+       │     └─ aplay clip, updates audio_status + completed ID
+       └── Python face_service.py         (new in Phase 4)
              └─ renders face from C++ face_mode
 
-TTS completion/error/timeout → C++ FSM → lid CLOSED, face NEUTRAL → COOLDOWN
+Playback completion/error/timeout → C++ FSM → lid CLOSED, face NEUTRAL → COOLDOWN
 ```
 
-**Key ownership:** Python handles audio playback and face pixels; C++ decides **when** those actions begin/end and when the lid should move. The later STM32 interface will consume C++ lid/motor commands; Python should not directly write to servo hardware.
+**Key ownership:** Python handles face pixels (and clip playback from Phase 3); C++ decides **when** those actions begin/end and when the lid should move. The later STM32 interface will consume C++ lid/motor commands; Python should not directly write to servo hardware.
 
-## 4. Phrase selection
+## 4. Clip tone and content
 
-Start with 5–8 fixed phrases. Examples:
+Clips are recorded once and listed in `config/clips.csv` (Phase 3). Guidelines for recording the set (5–8 clips):
 
-- `WOI! Ada sampah di depan! Dipungut dong, manusia!`
-- `Halo? Itu sampah bukan pajangan, ya!`
-- `Aku tempat sampah, bukan penonton kemalasanmu!`
-- `Sampahnya keliatan tuh! Ayo dibuang!`
-- `Serius? Sampahnya mau dibiarkan jadi dekorasi?`
+- Short sarcastic lines in the demo language (examples of the intended tone):
+  - `WOI! Ada sampah di depan! Dipungut dong, manusia!`
+  - `Halo? Itu sampah bukan pajangan, ya!`
+  - `Aku tempat sampah, bukan penonton kemalasanmu!`
+- Avoid slurs or targeting people based on protected characteristics; the intended tone is silly, not abusive.
+- Keep each clip short (roughly 2–4 s) so the FSM cycle stays snappy; `duration_ms` in the manifest drives the per-clip timeout.
 
-Each phrase must fit the Phase 2 speech buffer (at most **255 UTF-8 bytes**). Phrase selection can be round-robin or random; both are acceptable. Avoid slurs or targeting people based on protected characteristics; the intended tone is silly, not abusive.
+## 5. Face service contract
 
-## 5. TTS worker contract
-
-Choose one simple implementation for the demo:
-
-- **Default:** Python `subprocess.Popen()` invokes a local installed voice engine such as `espeak-ng`.
-- **Mock option:** A test backend simulates playback duration, without a speaker.
-- **Future option:** Another Python TTS library or cloud API may be substituted **without changing the C++ FSM**.
-
-### Workflow
-
-1. Read a new `tts_request_id` and associated phrase under lock.
-2. Release the lock, set `tts_status=PLAYING`, and launch the backend.
-3. Poll the subprocess without blocking the C++ process; detect normal exit, error or cancel request.
-4. When finished, write `tts_completed_id=request_id` and final status atomically under lock.
-5. Never send duplicate completion events for one request.
-6. If C++ sends `tts_cancel_id`, stop that subprocess (when possible) and publish `CANCELED`.
-
-C++ must **not** assume that a process becoming `DONE` means a physical servo has finished moving; it must explicitly command lid CLOSED and allow a small configurable settle interval if needed before resuming simulated patrol. No real-servo precision is tested in this phase.
+- `face_service.py` reads `face_mode` from shared memory on the Phase 3 `ipc.py` helpers and renders:
+  - `NEUTRAL` — plain face
+  - `ANGRY` — angled brows / narrowed eyes
+  - `TALKING` — animated mouth shapes while audio is playing
+- Rendering is a desktop preview window (optional on the Pi display later); it must not block or crash the C++ FSM if the window cannot open.
+- Face reacts to `face_mode` only; it never infers behavior from `audio_status` on its own — C++ stays authoritative.
 
 ## 6. Face and lid behavior
 
@@ -741,86 +1183,86 @@ C++ must **not** assume that a process becoming `DONE` means a physical servo ha
 |---|---|---|---|
 | IDLE | NEUTRAL | CLOSED | PATROL (if safe) |
 | New object / enter MOCKING | ANGRY | CLOSED → OPEN | STOP |
-| TTS currently PLAYING | TALKING animation (e.g., alternate mouth shapes) | Toggle OPEN/CLOSED about every 250–400 ms | STOP |
-| TTS DONE / ERROR / CANCELED | NEUTRAL | CLOSED | STOP during cleanup |
+| Audio PLAYING | TALKING animation (e.g., alternate mouth shapes) | Toggle OPEN/CLOSED about every 250–400 ms | STOP |
+| DONE / ERROR / CANCELED | NEUTRAL | CLOSED | STOP during cleanup |
 | COOLDOWN | NEUTRAL | CLOSED | May resume mock patrol after cleanup according to FSM policy |
 | TELEOP | NEUTRAL unless speaking | CLOSED unless speaking | Manual command, subject to mock safety |
 
 The source proposal expects the robot to return to patrol after cooldown. To keep behavior unambiguous in this PRD, **motors remain STOP during COOLDOWN** and start patrolling when returning to `IDLE`.
 
-**Animation timing:** Use the C++ state update clock or a dedicated light worker—not `sleep(5)` inside `RobotController::update()`. TTS duration is not known in advance; use actual completion status plus a timeout rather than assuming every phrase lasts exactly five seconds.
+**Animation timing:** Use the C++ state update clock or a dedicated light worker—not `sleep()` inside `RobotController::update()`. Clip durations are known from the manifest, but completion is still driven by `audio_status` plus the per-clip timeout (`duration_ms + 3 s`), not by assuming every clip plays exactly on time.
 
 ## 7. Requirements
 
 | ID | Requirement |
 |---|---|
-| P4-R01 | Only one active TTS request plays at a time. |
-| P4-R02 | Autonomous mocking always stops movement before requesting speech. |
-| P4-R03 | TTS playback must not block the C++ FSM or Python vision service. |
-| P4-R04 | Face preview and lid output update during the same speech interval. |
-| P4-R05 | On speech completion, both outputs return to neutral/closed. |
-| P4-R06 | TTS error and timeout follow the same cleanup path as normal completion. |
-| P4-R07 | On controller takeover, cancel current speech if possible, neutralize face, close lid and ignore stale responses. |
-| P4-R08 | An object remaining in the camera view cannot create repeated mocking while current speech or cooldown is active. |
+| P4-R01 | Only one active audio request plays at a time. |
+| P4-R02 | Autonomous mocking always stops movement before requesting playback. |
+| P4-R03 | Face rendering must not block the C++ FSM or the audio service. |
+| P4-R04 | Face preview and lid output update during the same playback interval. |
+| P4-R05 | On completion, both outputs return to neutral/closed. |
+| P4-R06 | Error and timeout follow the same cleanup path as normal completion. |
+| P4-R07 | On controller takeover, cancel current playback if possible, neutralize face, close lid and ignore stale responses. |
+| P4-R08 | An object remaining in the camera view cannot create repeated mocking while current playback or cooldown is active. |
 | P4-R09 | A new request has its own ID; outputs from prior requests cannot terminate the current one. |
-| P4-R10 | The TTS backend is swappable; a no-speaker mock mode supports automated testing. |
-| P4-R11 | A manual TELEOP `say` request uses the same worker and produces no automatic IDLE transition. |
+| P4-R10 | Lid toggling runs only while `audio_status=PLAYING`, driven by the C++ clock. |
+| P4-R11 | A manual TELEOP `say recorded` / `say <id>` uses the same worker and produces no automatic IDLE transition; an explicit ID does not consume the bag. |
 
 ## 8. Special case: manual speech in TELEOP
 
-For simple terminal teleoperation, accept `say <phrase>` when TELEOP is active. C++ writes a new request ID + phrase, then leaves the FSM in TELEOP. A `manual_speech_active` flag can drive face/lid animation without transitioning into autonomous MOCKING. If another `say` arrives before the first finishes, reject it with `BUSY` (simplest policy). C++ remains owner of manual motion commands; whether manual motion is allowed during speech is configurable. **Demo default: temporarily command STOP while manual speech is active.**
+For simple terminal teleoperation, accept `say recorded` (next clip from the bag) and `say <clip_id>` when TELEOP is active. C++ writes a new request ID + clip ID, then leaves the FSM in TELEOP. A `manual_speech_active` flag can drive face/lid animation without transitioning into autonomous MOCKING. If another `say` arrives before the first finishes, reject it with `BUSY` (simplest policy). C++ remains owner of manual motion commands; whether manual motion is allowed during speech is configurable. **Demo default: temporarily command STOP while manual speech is active.**
 
-A future web controller can send the same high-level command to the C++ program; building the UI is not a Phase 4 requirement.
+The web controller (Phase 1.5A) can send the same high-level command to the C++ program through its existing API.
 
 ## 9. Fault and recovery cases
 
-- **No speech engine installed:** Print a clear error, publish TTS `ERROR`, clean up animation and enter cooldown.
-- **Speaker unavailable:** Same error path; mock backend can still demonstrate the full software flow.
-- **Python worker crashes:** C++ TTS timeout recovers. The FSM must not freeze.
-- **Controller connects mid-sentence:** Cancel request and stop mock immediately; delayed `DONE` is ignored.
+- **Face window cannot open (headless):** Log clearly, continue FSM; face is optional, the mocking sequence is not.
+- **Audio device unavailable:** Phase 3 error path — `audio_status=ERROR`, mock backend can still demonstrate the full software flow.
+- **Python face worker crashes:** C++ keeps running; lid logic is unaffected.
+- **Controller connects mid-clip:** Cancel request and stop mock immediately; delayed `DONE` is ignored.
 - **Vision keeps detecting the same item:** No new event until a debounced absence re-arms detection.
-- **Phase 4 lid mock becomes stuck OPEN:** Every exit from MOCKING/TELEOP speech explicitly sends `CLOSED` (and logs it).
+- **Lid mock becomes stuck OPEN:** Every exit from MOCKING/TELEOP speech explicitly sends `CLOSED` (and logs it).
 
 ## 10. End-to-end acceptance tests
 
 | Test | Procedure | Pass condition |
 |---|---|---|
 | P4-T01 | Put target in camera view during IDLE | C++ logs `IDLE → MOCKING` once and STOP |
-| P4-T02 | Allow valid speech to run | Voice is audible, face changes and lid output toggles during playback |
-| P4-T03 | Speech ends naturally | `tts_completed_id` matches; face neutral, lid closed, enters COOLDOWN |
-| P4-T04 | Keep target visible through cooldown | No automatic repeated phrase |
+| P4-T02 | Allow valid playback to run | Clip is audible, face changes and lid output toggles during playback |
+| P4-T03 | Clip ends naturally | `audio_completed_id` matches; face neutral, lid closed, enters COOLDOWN |
+| P4-T04 | Keep target visible through cooldown | No automatic repeated clip |
 | P4-T05 | Remove then reintroduce target after cooldown | Exactly one new mocking sequence |
-| P4-T06 | Connect manual controller during speech | C++ enters TELEOP, cancels speech and outputs STOP/neutral/closed |
+| P4-T06 | Connect manual controller during playback | C++ enters TELEOP, cancels clip and outputs STOP/neutral/closed |
 | P4-T07 | Deliver old completion after cancel | Current TELEOP FSM remains unchanged |
-| P4-T08 | Kill speech process mid-playback | Timeout/error cleanup, no permanent MOCKING state |
+| P4-T08 | Kill audio process mid-playback | Per-clip timeout/error cleanup, no permanent MOCKING state |
 | P4-T09 | Remove audio device/use mock backend | Software-only integration still completes with predictable state transitions |
-| P4-T10 | In TELEOP, submit `say Hello` | One spoken line; no autonomous object-triggered transition |
-| P4-T11 | Submit second `say` while one is active | The second is rejected as `BUSY` (no accidental overlap) |
-| P4-T12 | Simulate obstacle while mocking | C++ motor output stays STOP; no patrol motion during active speech |
+| P4-T10 | In TELEOP, submit `say recorded` | One clip plays from the bag; no autonomous object-triggered transition |
+| P4-T11 | Submit `say <id>` then run autonomous mocks | Explicit ID did not consume the bag; bag order unaffected |
+| P4-T12 | Submit second `say` while one is active | The second is rejected as `BUSY` (no accidental overlap) |
+| P4-T13 | Simulate obstacle while mocking | C++ motor output stays STOP; no patrol motion during active playback |
 
 ## 11. Demonstration script
 
 ```text
-1. Start C++ controller + Python vision/TTS/face workers.
+1. Start C++ controller + vision/audio/face workers.
 2. Verify neutral face and IDLE mock patrol.
 3. Place high-contrast demo object in the designated floor region.
-4. Observe stable detection, C++ STOP, mocking phrase, talking face, lid toggle.
-5. Let TTS finish: face returns neutral, lid closes, cooldown begins.
-6. Leave same object in place: confirm no repeated insult.
+4. Observe stable detection, C++ STOP, sarcastic clip, talking face, lid toggle.
+5. Let playback finish: face returns neutral, lid closes, cooldown begins.
+6. Leave same object in place: confirm no repeated clip.
 7. Remove object; reintroduce after cooldown: confirm a new mock is possible.
-8. Connect TELEOP; use simulated directional commands and optional manual `say`.
+8. Connect TELEOP; use simulated directional commands and optional `say recorded`.
 ```
 
 ## 12. Definition of done
 
-The complete four-phase software system runs end-to-end without STM32 wiring. Video/image detection, C++ state transitions, voice playback, visual face and simulated lid animation work together. Repeated detection, canceled speech and service failures recover predictably. The project is now ready for a **separate hardware-integration phase**, which is **not covered by this PRD pack**.
+The complete software system runs end-to-end without STM32 wiring. Detection, C++ state transitions, pre-recorded audio playback, visual face and simulated lid animation work together. Repeated detection, canceled clips and service failures recover predictably. The project is now ready for a **separate hardware-integration phase**, which is **not covered by this PRD pack**.
 
 ## 13. Deliverables
 
-- `python/tts_service.py` — asynchronous speech playback, error and cancel handling.
 - `python/face_service.py` — face preview/window driven by shared state.
+- `python/audio_service.py` — from Phase 3, unchanged.
 - C++ update to publish lid/face state and handle timed lid toggling.
-- Configuration for speech engine, phrases, face/lid update rate and cooldown.
-- `tests/demo_scenarios.md` with executed results from P4-T01 to P4-T12.
+- Configuration for backend, clip tone guidelines, face/lid update rate and cooldown.
+- `tests/demo_scenarios.md` with executed results from P4-T01 to P4-T13.
 - A short demo video or log showing the full interaction (produced by the student, not included in this PRD).
-

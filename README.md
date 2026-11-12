@@ -1,6 +1,6 @@
 # TrashTalk — Phase 1 (+1.5A web remote)
 
-Simplified interactive toy robot: detects a demo object (Phase 3), stops and
+Simplified interactive toy robot: detects a demo object (Phase 2), stops and
 "mocks" it with a predefined phrase (PRDs in `prd/`). This phase implements
 behavior **entirely in simulation**: console FSM, no Python, no camera, no audio.
 Phase 1.5A adds the optional web remote (QR pairing + phone control page).

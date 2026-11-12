@@ -4,9 +4,9 @@
 
 ## 1. Product overview
 
-TrashTalk is a small mobile toy robot that patrols an area, notices a demo object on the floor, **stops**, speaks a sarcastic line, displays an expressive face, and moves its lid like a talking mouth. The robot can also be switched into a manually controlled mode. It is intended as an entertaining, interactive demonstration—not a reliable commercial trash classifier, autonomous cleaner or advanced navigation platform.
+TrashTalk is a small mobile toy robot that patrols an area, notices a demo object on the floor, **stops**, plays a sarcastic pre-recorded clip, displays an expressive face, and moves its lid like a talking mouth. The robot can also be switched into a manually controlled mode. It is intended as an entertaining, interactive demonstration—not a reliable commercial trash classifier, autonomous cleaner or advanced navigation platform.
 
-The source proposal describes a more ambitious pipeline (OpenCV initial detection → approach object → Gemini/LMM rubbish verification → generated mocking text → TTS, face, lid and cooldown). The implementation **agreed during planning** is simpler: detect a suitable object in a controlled demo area and speak **predefined** lines. These PRDs deliberately document the simplified implementation rather than silently claiming it meets the original Gemini-verification feature.
+The source proposal describes a more ambitious pipeline (OpenCV initial detection → approach object → Gemini/LMM rubbish verification → generated mocking text → TTS, face, lid and cooldown). The implementation **agreed during planning** is simpler: detect a suitable object in a controlled demo area and play **pre-recorded** mocking clips (no TTS synthesis, no Gemini). These PRDs deliberately document the simplified implementation rather than silently claiming it meets the original Gemini-verification feature.
 
 ## 2. Product goals and boundaries
 
@@ -16,7 +16,7 @@ The source proposal describes a more ambitious pipeline (OpenCV initial detectio
 2. A responsive main loop that never waits synchronously for computer vision or speech to finish.
 3. Separate Python services that exchange state with the C++ controller using Linux shared memory.
 4. OpenCV detection of **selected, visually distinct demo objects** within a floor region, with debounce/latch handling to avoid repeated triggers.
-5. A completed mocking sequence: **stop simulated motors → speak → animate face/lid in parallel → completion event → cooldown → return to idle**.
+5. A completed mocking sequence: **stop simulated motors → play clip → animate face/lid in parallel → completion event → cooldown → return to idle**.
 6. Console-simulated TELEOP mode with higher priority than an autonomous mocking sequence.
 7. A full end-to-end **software-only** demo on a Linux development machine or Raspberry Pi, with hardware outputs mocked.
 
@@ -26,6 +26,7 @@ The source proposal describes a more ambitious pipeline (OpenCV initial detectio
 - Production-grade obstacle avoidance; obstacle-distance values are simulated for now.
 - ROS/ROS 2, SLAM, navigation mapping, object tracking and path planning.
 - Gemini/LMM verification, trash/non-trash classification, dynamic AI-generated insults.
+- Speech synthesis (TTS): the robot's voice is a set of **pre-recorded clips** chosen by a C++ shuffle bag.
 - Production-ready wireless teleoperation UI; console inputs simulate controller connection and movement.
 - Guaranteed recognition of arbitrary rubbish or safety-critical collision avoidance.
 
@@ -41,9 +42,9 @@ The source proposal describes a more ambitious pipeline (OpenCV initial detectio
               ┌─────────┴──────────┐
               │                    │
      ┌────────▼────────┐  ┌────────▼──────────────────────┐
-     │ Python OpenCV   │  │ Python speech / face services │
-     │ floor ROI,      │  │ predefined text, TTS status, │
-     │ debounce        │  │ animated face                │
+     │ Python OpenCV   │  │ Python clip playback (aplay)  │
+     │ floor ROI,      │  │ + face service                │
+     │ debounce        │  │ animated face                 │
      └─────────────────┘  └───────────────────────────────┘
                         │
               mocked hardware interface
@@ -64,9 +65,9 @@ START → IDLE/patrol (simulated)
        ├─ simulated obstacle close → stop/rotate (simulated) → patrol
        ├─ stable object appears → MOCKING
        │     → stop movement
-       │     → submit TTS request
+       │     → play next clip from the shuffle bag
        │     → face and lid animate during playback
-       │     → TTS completed / failed / timed out
+       │     → clip completed / failed / timed out
        │     → face neutral + lid closed
        │     → COOLDOWN (default 5 s)
        │     → IDLE
@@ -90,7 +91,7 @@ Manual speech request → speech service; does not hand control to autonomous de
 |---|---|---|
 | `IDLE` | Autonomous patrol / scan (includes simple simulated obstacle avoidance) | Controller connects → `TELEOP`; debounced new object + eligible → `MOCKING` |
 | `TELEOP` | Manual commands, mock safety checks | Controller disconnects → `IDLE` |
-| `MOCKING` | Stationary; coordinated voice/face/lid | Speech completed/error/timeout → `COOLDOWN`; controller takeover → `TELEOP` |
+| `MOCKING` | Stationary; coordinated voice/face/lid | Clip completed/error/timeout → `COOLDOWN`; controller takeover → `TELEOP` |
 | `COOLDOWN` | Suppress immediate repeat | Timer expired → `IDLE`; controller connects → `TELEOP` |
 
 `MOCKING` must have a timeout; a missing Python callback must never trap the FSM indefinitely. A completed request is valid **only if its request ID matches the currently active one**. A persistent `object_present=true` must not cause multiple triggers; it can re-arm only after stable absence.
@@ -103,7 +104,7 @@ Manual speech request → speech service; does not hand control to autonomous de
 | Python runtime | Python 3 | Convenient OpenCV, TTS and display integration |
 | IPC | `/dev/shm/trashtalk_v1`, `mmap`, short `flock`-protected reads/writes | Minimal Linux-specific shared-memory contract |
 | Vision | OpenCV HSV or controlled-scene segmentation | Low effort, sufficient for predictable demo conditions |
-| TTS | Local TTS backend such as `espeak-ng`, launched asynchronously by Python | Works without Gemini credentials or network; mock backend for testing |
+| TTS | **Removed.** Voice is pre-recorded clips played by `audio_service.py` via `aplay` (mp4→WAV converted offline); mock backend sleeps the clip duration | No synthesis dependency, deterministic per-clip timeouts, lowest latency on the Pi |
 | Face | Python/OpenCV-drawn face window or display preview | Quick prototyping before LCD mounting |
 | Lid / motion | C++ hardware abstraction mock (prints/states) | Real STM32 integration deferred |
 
@@ -112,9 +113,11 @@ Manual speech request → speech service; does not hand control to autonomous de
 | Phase | Objective | Concrete deliverable | Gate to continue |
 |---|---|---|---|
 | **1** | Make decisions correct | C++ console FSM and simulated event inputs | Mode changes, single mock, cooldown, safety simulation all pass |
-| **2** | Connect independent processes | mmap shared memory, Python stub workers, request/completion IDs | Nonblocking C++ loop and restart/stale-response cases pass |
-| **3** | Produce camera events | Python OpenCV detector, debounced `object_present` | Controlled-demo object detection and dropout recovery pass |
-| **4** | Make robot expressive | Async voice, face, simulated lid motion, integrated software demo | Speech/face/lid run concurrently; FSM recovers from completion/failure |
+| **2** | Produce camera events | Standalone Python OpenCV detector with debounced `object_present` and output sinks (log / preview / `--emit-console` bridge) | Recorded-clip + camera tests pass; FSM triggers once via the console bridge |
+| **3** | Connect independent processes | Shared-memory contract: Milestone A = detector flag via shm; Milestone B = `audio_service.py` playing `config/clips.csv` clips by `clip_id` | Nonblocking C++ loop; restart/stale-response and shuffle-bag cases pass |
+| **4** | Make robot expressive | Face service, simulated lid motion, integrated software demo | Clip/face/lid run concurrently; FSM recovers from completion/failure |
+
+**Phase 1 addendum — shuffle bag:** clip selection lives in **C++** and is built on the Phase 1 codebase: pure logic, unit-testable from the console with a seeded RNG **before any audio exists** (no repeat until exhaustion, no back-to-back repeat across reshuffle, canceled clips return to the bag, error/timeout consumes, explicit IDs never consume).
 
 ## 8. Proposed code layout (end of Phase 4)
 
@@ -123,7 +126,8 @@ trashtalk/
 ├── CMakeLists.txt
 ├── README.md
 ├── config/
-│   └── settings.example.json
+│   ├── settings.example.json
+│   └── clips.csv
 ├── include/
 │   ├── robot_controller.hpp
 │   ├── event.hpp
@@ -137,7 +141,7 @@ trashtalk/
 ├── python/
 │   ├── ipc.py
 │   ├── vision_service.py
-│   ├── tts_service.py
+│   ├── audio_service.py
 │   └── face_service.py
 ├── tests/
 │   ├── fsm_tests.cpp
@@ -157,10 +161,10 @@ No need to create empty future-phase files at the start: implement this layout i
 | E02 | Controller connects | Enters TELEOP; autonomous mocking does not trigger |
 | E03 | Stable demo object in IDLE | Exactly one mocking request; motor output STOP |
 | E04 | Object persists throughout speech and cooldown | No repeated mocking |
-| E05 | Speech completes | Face neutral, lid closed, cooldown, then IDLE |
-| E06 | Speech service crashes or never responds | Timeout resets animation and allows recovery |
+| E05 | Clip playback completes | Face neutral, lid closed, cooldown, then IDLE |
+| E06 | Audio service crashes or never responds | Per-clip timeout resets animation and allows recovery |
 | E07 | Controller connects during mocking | Current speech is canceled/invalidated; TELEOP gets control |
-| E08 | Stale old TTS completion arrives | Ignored; must not change current FSM state |
+| E08 | Stale old audio completion arrives | Ignored; must not change current FSM state |
 | E09 | Python camera process stops | C++ keeps running; no new detection event from stale data |
 | E10 | Simulated ultrasonic distance falls below threshold | Motion STOP before avoid/turn or disallowed forward command |
 

@@ -138,4 +138,30 @@ No `MOCKING -> MOCKING` transition while the object remains present.
 
 ## 10. Deferred to later phases
 
-Phase 2 replaces mock Python response events with shared-memory acknowledgments. Phase 3 supplies stable camera object levels. Phase 4 supplies real audio, face preview and lid mock animation. UART, actual movement and physical safety belong to Phase 5 or later.
+Phase 2 supplies stable camera object levels through a standalone detector (first via a throwaway `--emit-console` console bridge, later via shared memory in Phase 3). Phase 3 replaces mock response events with shared-memory acknowledgments and plays pre-recorded clips by `clip_id`. Phase 4 supplies face preview and lid mock animation. UART, actual movement and physical safety belong to Phase 5 or later.
+
+## 11. Addendum — clip shuffle bag (C++, built on this phase's codebase)
+
+Mock "speech" selection is a **shuffle bag living in C++**, added to the Phase 1 codebase. The logic is pure and unit-testable from the console with a seeded RNG **before any audio exists**:
+
+- The bag holds unplayed clip IDs. Drawing pops a random ID; the bag reshuffles when exhausted.
+- **No repeat until every clip has played**, and **no back-to-back repeat** across the reshuffle boundary (the last clip of a cycle is never the first of the next).
+- **Canceled** requests return their clip to the bag — a takeover mid-clip must not burn a clip nobody heard.
+- **Error or timeout consumes** the clip, so a broken file cannot loop forever.
+- An **explicitly requested ID** never touches the bag.
+
+Console hooks (Phase 1 testing grammar):
+
+| Input | Meaning |
+|---|---|
+| `bag seed <n>` | Seed the RNG for repeatable tests |
+| `bag next` | Draw the next clip ID and print it |
+| `bag cancel <id>` | Simulate takeover: return the clip to the bag |
+| `bag fail <id>` | Simulate error/timeout: consume the clip |
+| `bag status` | Print remaining and already-played IDs |
+
+Acceptance checks (extend `tests/fsm_tests.cpp`):
+
+- Seeded run through full exhaustion: no ID repeats before the bag empties; the first ID of the new cycle differs from the last of the old cycle.
+- After `bag cancel`, the canceled ID is playable again before exhaustion.
+- After `bag fail`, the ID does not reappear until after a reshuffle.
