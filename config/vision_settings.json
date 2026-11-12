@@ -4,9 +4,12 @@
 {
   "camera_index": 0,
   "camera_fourcc": "MJPG",    // force a mode the camera actually supports
+  "camera_fps": 0,            // 0 = camera default; e.g. 15 caps USB bandwidth
   "clip_path": "",            // recorded clip instead of camera ("" = camera)
   "frame_width": 640,
   "frame_height": 480,
+  "process_width": 0,         // 0 = same as capture; e.g. 320 for faster Pi
+  "process_height": 0,        // processing (min_contour_area scales along)
   "target_fps": 10,           // prototype goal, not a hard guarantee
   "roi_y_start_ratio": 0.50,  // lower half of the frame = floor area
   "hsv_lower": [25, 90, 90],  // demo target: bright orange/yellow wrapper

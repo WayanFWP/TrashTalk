@@ -72,6 +72,11 @@ Standalone detector; run it with the project venv at `.env/` (OpenCV + numpy):
 - Config: `config/vision_settings.json` (HSV bounds, floor ROI, contour area,
   debounce 3/5, preview flags). CLI flags override (`--clip`, `--camera`,
   `--calibrate`, `--emit-console`, `--no-preview`, `--no-http`, `--http-port`).
+- Robust capture (P2-R14): a dedicated thread keeps the latest frame, drops
+  truncated frames (flat-band integrity check), and auto-reopens the camera
+  with backoff (2 s → 10 s) after a bad stretch. `camera_fps` caps the
+  negotiated rate if the USB link needs it; `process_width`/`process_height`
+  decouple processing size from capture size (Pi 3 budget, P2-R15).
 - Browser preview: `http://<host>:8081/` is the **pipeline progression page** —
   three live panels Input → Process → Output (`/raw`, `/mask`, `/stream`) plus
   `GET /state` JSON. The **web remote embeds the raw stream** (`:8081/raw`) in a

@@ -81,7 +81,10 @@ class Detector:
         bbox = None
         if contours:
             c = max(contours, key=cv2.contourArea)
-            if cv2.contourArea(c) >= float(cfg["min_contour_area"]):
+            min_area = float(cfg["min_contour_area"]) * getattr(self,
+                                                                "area_scale",
+                                                                1.0)
+            if cv2.contourArea(c) >= min_area:
                 x, y, cw, ch = cv2.boundingRect(c)
                 bbox = (x, y + y0, cw, ch)  # back into full-frame coordinates
         return mask, bbox, y0
@@ -272,6 +275,86 @@ catch(e){}},500);</script></body></html>""").encode()
 
 
 # --------------------------------------------------------------------------
+# Robust capture (P2-R14): dedicated thread keeps the LATEST frame so the
+# processing loop never waits on a stale one; every frame passes a flat-band
+# integrity check (truncated MJPEG frames contain a large perfectly uniform
+# band); if integrity fails for >2 s the device is reopened automatically.
+# --------------------------------------------------------------------------
+class CameraCapture(threading.Thread):
+    REOPEN_AFTER = 2.0  # seconds without an intact frame before reopening
+
+    def __init__(self, cfg, args):
+        super().__init__(daemon=True)
+        self.cfg = cfg
+        self.args = args
+        self.lock = threading.Lock()
+        self.frame = None
+        self.failed = False      # initial open failure
+        self.stop_flag = False
+        self.reopens = 0
+        self.last_good = time.time()
+
+    def _open(self):
+        cap = cv2.VideoCapture(int(self.args.camera or self.cfg["camera_index"]))
+        # Negotiate a real capture mode BEFORE sizing: forcing the wrong
+        # fourcc/size pair yields garbled green frames (e.g. YUYV requested
+        # at a size the camera only supports in MJPG).
+        fourcc = str(self.cfg.get("camera_fourcc") or "").strip().upper()
+        if fourcc:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(self.cfg["frame_width"]))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(self.cfg["frame_height"]))
+        fps = int(self.cfg.get("camera_fps") or 0)
+        if fps:
+            cap.set(cv2.CAP_PROP_FPS, fps)
+        return cap
+
+    @staticmethod
+    def intact(frame):
+        """True unless the frame shows the truncation signature: a large
+        perfectly flat band (sensor noise keeps real rows slightly varied)."""
+        if frame is None or frame.std() < 2.0:
+            return False  # fully flat = truncated/lens-blocked filler
+        h = frame.shape[0]
+        row_std = frame.reshape(h, -1).std(axis=1)
+        flat = int((row_std < 1.0).sum())
+        return flat < max(4, int(0.08 * h))
+
+    def latest(self):
+        with self.lock:
+            return None if self.frame is None else self.frame.copy()
+
+    def run(self):
+        cap = self._open()
+        if not cap.isOpened():
+            vlog("ERROR: cannot open camera (capture thread)")
+            self.failed = True
+            return
+        vlog("capture thread started")
+        backoff = self.REOPEN_AFTER
+        while not self.stop_flag:
+            ok, f = cap.read()
+            if ok and self.intact(f):
+                with self.lock:
+                    self.frame = f
+                self.last_good = time.time()
+                backoff = self.REOPEN_AFTER
+            elif time.time() - self.last_good > backoff:
+                vlog(f"no intact frame for {backoff:.0f}s; reopening camera")
+                cap.release()
+                time.sleep(0.5)
+                cap = self._open()
+                self.reopens += 1
+                self.last_good = time.time()
+                backoff = min(backoff * 2, 10.0)  # don't thrash a dead device
+                if not cap.isOpened():
+                    vlog("camera reopen failed; retrying on next cycle")
+            else:
+                time.sleep(0.001)
+        cap.release()
+
+
+# --------------------------------------------------------------------------
 # Sinks and main loop
 # --------------------------------------------------------------------------
 def load_config(path, overrides):
@@ -284,30 +367,14 @@ def load_config(path, overrides):
     return cfg
 
 
-def open_source(cfg, args):
-    if args.clip or cfg.get("clip_path"):
-        path = args.clip or cfg["clip_path"]
-        cap = cv2.VideoCapture(path)
-        src = f"clip {path}"
-    else:
-        cap = cv2.VideoCapture(int(args.camera or cfg["camera_index"]))
-        src = f"camera index {args.camera or cfg['camera_index']}"
-        # Negotiate a real capture mode BEFORE sizing: forcing the wrong
-        # fourcc/size pair yields garbled green frames (e.g. YUYV requested
-        # at a size the camera only supports in MJPG).
-        fourcc = str(cfg.get("camera_fourcc") or "").strip().upper()
-        if fourcc:
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
-            src += f" fourcc={fourcc}"
-    if args.width:
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(args.width))
-    if args.height:
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(args.height))
+def open_clip(cfg, args):
+    path = args.clip or cfg.get("clip_path")
+    cap = cv2.VideoCapture(path)
     if not cap.isOpened():
-        vlog(f"ERROR: cannot open {src}")
-        return None, None
-    vlog(f"source: {src}")
-    return cap, src
+        vlog(f"ERROR: cannot open clip {path}")
+        return None
+    vlog(f"source: clip {path}")
+    return cap
 
 
 def main():
@@ -339,9 +406,28 @@ def main():
     cfg = load_config(args.config, overrides)
     detector = Detector(cfg)
 
-    cap, _src = open_source(cfg, args)
-    if cap is None:
-        return 1  # P2-R09: log and exit cleanly
+    clip_mode = bool(args.clip or cfg.get("clip_path"))
+    cap = cam = None
+    if clip_mode:
+        cap = open_clip(cfg, args)
+        if cap is None:
+            return 1  # P2-R09: log and exit cleanly
+
+        def get_frame():
+            ok, f = cap.read()
+            return f if ok else None
+    else:
+        cam = CameraCapture(cfg, args)
+        cam.start()
+        deadline = time.time() + 5
+        while cam.latest() is None and not cam.failed and time.time() < deadline:
+            time.sleep(0.05)
+        if cam.latest() is None:
+            vlog("ERROR: camera produced no usable frame within 5 s")
+            return 1
+
+        def get_frame():
+            return cam.latest()  # never waits on a stale frame
 
     http = None
     if cfg.get("preview_http") and not args.no_http:
@@ -350,9 +436,19 @@ def main():
 
     show = bool(cfg.get("show_preview")) and not args.no_preview and gui_available()
 
+    # P2-R15: processing size may be decoupled from capture size; the contour
+    # area threshold scales with the buffer so tuning stays valid.
+    fw, fh = int(cfg["frame_width"]), int(cfg["frame_height"])
+    pw = int(cfg.get("process_width") or 0) or fw
+    ph = int(cfg.get("process_height") or 0) or fh
+    detector.area_scale = (pw * ph) / float(fw * fh)
+    if pw != fw or ph != fh:
+        vlog(f"processing at {pw}x{ph} (area scale {detector.area_scale:.2f})")
+
     if args.calibrate:
-        run_calibration(cfg, args, cap)
-        cap.release()
+        run_calibration(cfg, args, get_frame)
+        if cap:
+            cap.release()
         return 0
 
     delay = int(1000 / max(1, int(cfg["target_fps"])))
@@ -364,19 +460,21 @@ def main():
 
     try:
         while True:
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                if cfg.get("clip_path") or args.clip:
+            frame = get_frame()
+            if frame is None:
+                if clip_mode:
                     vlog("clip ended")
                     break
-                vlog("frame grab failed")
-                break
-            frame = cv2.resize(frame, (int(cfg["frame_width"]),
-                                       int(cfg["frame_height"])))
-            mask, bbox, roi_y0 = detector.raw_detect(frame)
+                time.sleep(0.01)  # transient; capture thread recovers
+                now = time.time()
+                dt, last_t = now - last_t, now
+                continue
+            frame = cv2.resize(frame, (fw, fh))
+            proc = frame if (pw == fw and ph == fh) else cv2.resize(frame, (pw, ph))
+            mask, bbox, roi_y0 = detector.raw_detect(proc)
             raw = bbox is not None
             detector.update_level(raw)
-            annotated = detector.annotate(frame, mask, bbox, roi_y0, fps)
+            annotated = detector.annotate(proc, mask, bbox, roi_y0, fps)
 
             if http:
                 http.publish(frame, mask, annotated, raw)
@@ -409,7 +507,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        cap.release()
+        if cam:
+            cam.stop_flag = True
+        if cap:
+            cap.release()
         try:
             cv2.destroyAllWindows()
         except cv2.error:
@@ -420,7 +521,7 @@ def main():
 # --------------------------------------------------------------------------
 # Calibration mode (P2-R12): live HSV mask + trackbars, 's' saves to config.
 # --------------------------------------------------------------------------
-def run_calibration(cfg, args, cap):
+def run_calibration(cfg, args, get_frame):
     if not gui_available():
         vlog("calibration needs a desktop OpenCV build; "
               "tune config/vision_settings.json manually instead")
@@ -440,8 +541,8 @@ def run_calibration(cfg, args, cap):
     tb(roi_bar, int(float(cfg["roi_y_start_ratio"]) * 100), 90)
 
     while True:
-        ok, frame = cap.read()
-        if not ok or frame is None:
+        frame = get_frame()
+        if frame is None:
             break
         frame = cv2.resize(frame, (int(cfg["frame_width"]),
                                    int(cfg["frame_height"])))
