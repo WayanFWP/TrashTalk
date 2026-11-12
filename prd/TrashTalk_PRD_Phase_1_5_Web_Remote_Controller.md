@@ -28,7 +28,7 @@ The intended behavior is: **when an authenticated web or Bluetooth controller se
 2. Serve a mobile-friendly controller page from the Raspberry Pi (or a Linux laptop during development).
 3. Show a QR code containing the controller URL plus a temporary pairing code.
 4. After the page loads, authenticate a session and publish `CONTROLLER_CONNECTED` to the C++ event queue.
-5. Send directional input (`FORWARD`, `BACKWARD`, `LEFT`, `RIGHT`, `STOP`) from press-and-hold buttons.
+5. Send directional input (`FORWARD`, `BACKWARD`, `LEFT`, `RIGHT`, `STOP`) from **toggle** direction buttons.
 6. Periodically send a heartbeat, show connection/state on the page, and release control on user request.
 7. Stop on button release, lost control messages, closed page, expired session or disconnected network.
 8. Preserve the Phase 1 mock-motor and mock-ultrasonic behavior; nothing moves physically yet.
@@ -49,7 +49,7 @@ Provide the **same controller-session and event interface** through BLE **only i
 
 **US-01 — Pair by QR.** As a demonstrator, I scan a QR code shown by TrashTalk, open a local webpage, see a *Connected* badge only after successful session establishment, and can drive its mock controls.
 
-**US-02 — Manual control.** As a user, I press and hold a direction button to send repeated movement commands. Releasing it makes the robot stop, rather than continue indefinitely.
+**US-02 — Manual control.** As a user, I tap a direction button once to start repeated movement commands, and tap it again (or tap STOP or another direction) to make the robot stop, rather than continue indefinitely.
 
 **US-03 — Mode priority.** As the robot, I switch from `IDLE`, `MOCKING` or `COOLDOWN` to `TELEOP` when a valid controller takes control, stopping autonomous output and invalidating any mock TTS request.
 

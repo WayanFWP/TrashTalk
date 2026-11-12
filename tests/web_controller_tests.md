@@ -1,8 +1,15 @@
 # Phase 1.5A acceptance test record
 
+> **Revised UI note:** the controller page now uses **toggle** direction buttons
+> (tap to start, tap again / STOP / another direction to stop) and an explicit
+> **CONNECT/DISCONNECT** button; the silent auto-reclaim after release was
+> removed (P1.5-R16). The results below were recorded against the previous
+> hold-to-move UI; T02/T05/T08/T13/T15 must be re-run on the phone against the
+> revised UI before Phase 2 integration.
+
 Environment: Linux dev machine, `./build/trashtalk --web --port <p>`, driven with
 `curl` (HTTP contract) alongside console scenario injection. A real-phone run of
-P1.5-T02/T05 and P1.5-T13 (full 10 s hold) is listed below as a manual
+P1.5-T02/T05 and P1.5-T13 (full 10 s toggle) is listed below as a manual
 demonstration item — BLE 1.5B is **deferred**, not delivered (per PRD 12).
 
 ## Executed results (automated)
@@ -30,12 +37,14 @@ active print `[WARN] console drive command ignored (web session active)`
 
 - **P1.5-T02** — scan the QR (`tools/show_pair_qr.sh <port>`, requires `qrencode`
   for the drawn code; the printed URL also works directly) on the phone.
-- **P1.5-T05** — hold `UP` on the page for 2 s and release: repeated simulated
-  `FORWARD` then `STOP` on release (replay logged server-side as repeated
-  `/api/control` with rising `seq`).
-- **P1.5-T13** — stay connected ~10 s with no button held: heartbeats keep the
+- **P1.5-T05 (revised)** — tap `UP` once, then tap it again: repeated simulated
+  `FORWARD` then `STOP` on the second tap (replay logged server-side as repeated
+  `/api/control` with rising `seq`, stopping after the second tap).
+- **P1.5-T15 (new)** — tap DISCONNECT, leave the page open ≥ 10 s: status stays
+  OFFLINE with no silent re-claim; tapping CONNECT reconnects.
+- **P1.5-T13** — stay connected ~10 s with no direction active: heartbeats keep the
   session in TELEOP; motors remain STOP (automated version verified for ~1.4 s
   plus a 2.6 s negative case).
-- **Page-close behavior** — closing the tab mid-hold: motion lease STOP after
+- **Page-close behavior** — closing the tab mid-direction: motion lease STOP after
   ≤ 350 ms, then session expiry to IDLE (server watchdog is authoritative;
   `sendBeacon` release is best-effort).
