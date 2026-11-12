@@ -72,8 +72,11 @@ Standalone detector; run it with the project venv at `.env/` (OpenCV + numpy):
 - Config: `config/vision_settings.json` (HSV bounds, floor ROI, contour area,
   debounce 3/5, preview flags). CLI flags override (`--clip`, `--camera`,
   `--calibrate`, `--emit-console`, `--no-preview`, `--no-http`, `--http-port`).
-- Browser preview: `http://<host>:8081/` (MJPEG `GET /stream`, state `GET /state`).
-  Embeddable in the web remote later.
+- Browser preview: `http://<host>:8081/` is the **pipeline progression page** —
+  three live panels Input → Process → Output (`/raw`, `/mask`, `/stream`) plus
+  `GET /state` JSON. The **web remote embeds the raw stream** (`:8081/raw`) in a
+  collapsible Vision panel with an `object_present` status line; it shows
+  "Vision offline" when the detector isn't running.
 - The console bridge prints the Phase 1 grammar (`object 0|1`); diagnostics go
   to stderr. Detection logic is sink-independent; shared memory arrives in Phase 3.
 - Deterministic test clips: `.env/bin/python tools/make_test_clips.py` →

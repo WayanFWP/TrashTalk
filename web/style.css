@@ -42,4 +42,16 @@ button.stop:active { background: #7a2d2d; }
   padding: 1rem .5rem;
   background: #24304a;
 }
+.conn.secondary { background: #2b2b33; margin-top: .25rem; }
+
+.vision { margin: .25rem 0 .75rem; font-size: .9rem; }
+.vision img {
+  width: 100%;
+  border: 1px solid #444;
+  border-radius: .5rem;
+  min-height: 6rem;
+  background: #000;
+}
+.vision .vonline { color: #6ef59a; font-weight: 700; }
+.vision .voffline { color: #ff8f8f; }
 p { color: #999; font-size: .8rem; }

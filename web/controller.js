@@ -186,4 +186,37 @@
   setConnButton();
   setInterval(heartbeat, 500); // session lease watchdog feed
   setInterval(pollStatus, 500);
+
+  // Vision panel (P1.5-R17): raw stream + object_present status from the
+  // Phase 2 detector on :8081; degrades to "Vision offline" when not running.
+  const vision = $("vision"), vState = $("vision-state"),
+        vImg = $("vision-stream"), vToggle = $("vision-toggle");
+  const visionBase = `${location.protocol}//${location.hostname}:8081`;
+  vToggle.addEventListener("click", () => {
+    vision.hidden = !vision.hidden;
+    vToggle.textContent = vision.hidden ? "VISION ▸" : "VISION ▾";
+  });
+  let visionUp = null; // null = never checked
+  async function pollVision() {
+    try {
+      const res = await fetch(`${visionBase}/state`);
+      const s = await res.json();
+      if (!visionUp) {
+        visionUp = true;
+        vImg.src = `${visionBase}/raw`; // stream starts once reachable
+      }
+      vState.textContent =
+        `object_present ${s.object_present} (raw ${s.raw ? 1 : 0}, ` +
+        `+${s.positives} -${s.negatives})`;
+      vState.className = "vonline";
+    } catch (e) {
+      if (visionUp !== false) {
+        visionUp = false;
+        vImg.removeAttribute("src");
+        vState.textContent = "Vision offline";
+        vState.className = "voffline";
+      }
+    }
+  }
+  setInterval(pollVision, 500);
 })();

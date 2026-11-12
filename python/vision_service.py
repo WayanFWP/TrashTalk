@@ -136,24 +136,28 @@ class Detector:
 # encodes and sends in its own thread, slow/stalled clients are dropped.
 # --------------------------------------------------------------------------
 class PreviewHTTP:
+    """Three-stage MJPEG server: /raw (input), /mask (processing), /stream
+    (annotated output) + pipeline progression page. Background threads only;
+    the detection loop just swaps buffers under a lock (P2-R13)."""
+
     def __init__(self, detector, port):
         self.detector = detector
         self.lock = threading.Lock()
-        self.frame = None          # latest annotated BGR frame
-        self.seq = 0
         self.port = port
         self.boundary = "trashtalkframe"
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                if self.path == "/stream":
-                    self._stream()
+                if self.path in ("/stream", "/raw", "/mask"):
+                    self._stream({"stream": "frame_out",
+                                  "raw": "frame_raw",
+                                  "mask": "frame_mask"}[self.path.strip("/")])
                 elif self.path == "/state":
                     self._state()
                 else:
                     self._page()
 
-            def _stream(self):
+            def _stream(self, attr):
                 self.send_response(200)
                 self.send_header("Content-Type",
                                  f"multipart/x-mixed-replace; "
@@ -166,7 +170,7 @@ class PreviewHTTP:
                         with self.server.lock:
                             if self.server.seq == last:
                                 self.server.seq_event.wait(timeout=0.5)
-                            frame = self.server.frame  # encoded JPEG bytes
+                            frame = getattr(self.server, attr)  # JPEG bytes
                             last = self.server.seq
                         if frame is None:
                             continue
@@ -193,13 +197,26 @@ class PreviewHTTP:
                 self.wfile.write(body)
 
             def _page(self):
+                def cell(label, path):
+                    return (f'<div class="cell"><h3>{label}</h3>'
+                            f'<img src="{path}"></div>')
                 body = ("""<!DOCTYPE html><html><head><meta charset="utf-8">
-<title>TrashTalk vision</title>
+<title>TrashTalk vision — pipeline</title>
 <style>body{font-family:system-ui;background:#111;color:#ddd;
-max-width:50rem;margin:1rem auto;text-align:center}
-img{max-width:100%;border:1px solid #444}</style></head><body>
-<h2>TrashTalk vision preview</h2>
-<img src="/stream">
+max-width:64rem;margin:1rem auto;text-align:center}
+h2{letter-spacing:.05em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(18rem,1fr));
+gap:1rem}
+.cell{border:1px solid #333;border-radius:.5rem;padding:.5rem}
+.cell h3{margin:.1rem 0 .5rem;font-size:.9rem;letter-spacing:.1em}
+img{width:100%;border:1px solid #444}
+#st{text-align:left;background:#181818;border:1px solid #333;
+padding:.5rem;border-radius:.5rem}</style></head><body>
+<h2>TRASHTALK VISION — PIPELINE</h2>
+<div class="grid">
+""" + cell("INPUT — raw", "/raw") + cell("PROCESS — mask", "/mask") +
+    cell("OUTPUT — detected", "/stream") + """
+</div>
 <pre id="st">-</pre>
 <script>setInterval(async()=>{try{const r=await fetch('/state');
 document.getElementById('st').textContent=JSON.stringify(await r.json());}
@@ -218,7 +235,9 @@ catch(e){}},500);</script></body></html>""").encode()
         srv.lock = self.lock
         srv.detector = self.detector
         srv.raw_flag = False
-        srv.frame = None
+        srv.frame_raw = None   # JPEG bytes: input frame
+        srv.frame_mask = None  # JPEG bytes: HSV mask (processing stage)
+        srv.frame_out = None   # JPEG bytes: annotated frame (output stage)
         srv.seq = 0
         srv.seq_event = threading.Event()
         srv.daemon_threads = True
@@ -229,15 +248,20 @@ catch(e){}},500);</script></body></html>""").encode()
                                        kwargs={"poll_interval": 0.5},
                                        daemon=True)
 
-    def publish(self, annotated, raw_detected):
-        if annotated is None:
-            return
-        ok, jpg = cv2.imencode(".jpg", annotated,
-                               [cv2.IMWRITE_JPEG_QUALITY, 70])
-        if not ok:
-            return
+    def publish(self, raw_frame, mask, annotated, raw_detected):
+        """Swap all three stage buffers; called from the detection loop."""
         with self.lock:
-            self.srv.frame = jpg.tobytes()
+            for attr, img in (("frame_raw", raw_frame),
+                              ("frame_mask",
+                               cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+                               if mask is not None else None),
+                              ("frame_out", annotated)):
+                if img is None:
+                    continue
+                ok, jpg = cv2.imencode(".jpg", img,
+                                       [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if ok:
+                    setattr(self.srv, attr, jpg.tobytes())
             self.srv.seq += 1
             self.srv.raw_flag = bool(raw_detected)
         self.seq_event.set()
@@ -348,7 +372,7 @@ def main():
             annotated = detector.annotate(frame, mask, bbox, roi_y0, fps)
 
             if http:
-                http.publish(annotated, raw)
+                http.publish(frame, mask, annotated, raw)
 
             if detector.object_present != prev_level:
                 prev_level = detector.object_present
