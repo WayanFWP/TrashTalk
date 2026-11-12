@@ -80,6 +80,8 @@ The emitter prints exactly the Phase 1 console grammar (`object 1`, `object 0`) 
 | P2-R11 | Accept a **recorded clip** as input instead of the camera, so detection is testable deterministically without hardware. |
 | P2-R12 | Provide a **calibration mode** that shows the live HSV mask and lets thresholds/ROI be tuned without editing core logic. |
 | P2-R13 | Serve the pipeline as browser preview (MJPEG `/raw` input, `/mask` processing, `/stream` annotated output) plus a **pipeline progression page** (`GET /`) showing Input → Process → Output live, and `GET /state` JSON; it must not block the detection loop, must handle slow clients by dropping frames, and must be disablable. |
+| P2-R14 | **Robust capture (Pi 3 target):** the camera is read by a dedicated thread that always keeps the latest frame (processing never waits on a stale frame); every frame passes a flat-band integrity check so truncated/corrupt frames (gray bands from USB bandwidth limits) are dropped, not published; if integrity fails for more than ~2 s the device is reopened automatically. |
+| P2-R15 | Processing resolution may be decoupled from capture resolution (`process_width`/`process_height`, 0 = same); `min_contour_area` is scaled to the processing size so tuning stays valid across resolutions. |
 
 ## 6. Detection pipeline
 
@@ -143,10 +145,14 @@ Keeping the camera running independently is simpler than stopping/reopening the 
 
 ```text
 CAMERA_INDEX          default 0 (or actual Pi camera device/pipeline)
+CAMERA_FOURCC         default "MJPG" (force a real camera mode; "" = driver default)
+CAMERA_FPS            default 0 (camera default; set e.g. 15 to cap bandwidth)
 CLIP_PATH             optional input clip instead of camera (recorded test footage)
 CALIBRATE             flag: show mask/HSV tuning view, ignore debounce for display
 FRAME_WIDTH           default 640
 FRAME_HEIGHT          default 480
+PROCESS_WIDTH         default 0 (= capture size); e.g. 320 for faster Pi processing
+PROCESS_HEIGHT        default 0 (= capture size)
 TARGET_FPS            initial target 10; tune to hardware
 ROI_Y_START_RATIO     default 0.50
 HSV_LOWER, HSV_UPPER  calibrated for the chosen demo object
@@ -180,6 +186,7 @@ Treat FPS as a prototype goal, not a performance guarantee for every Raspberry P
 | P2-T13 | Open `http://<host>:8081/stream` in a browser during P2-T02/P2-T04 | Annotated stream shows ROI, bounding box and debounce state matching the log; a stalled/slow client does not stall detection |
 | P2-T14 | Run headless with preview HTTP disabled | No crash; detection and console bridge still work |
 | P2-T15 | Open the progression page `http://<host>:8081/` with the target in ROI | Three live panels labeled Input → Process → Output: raw frame, mask reacting to the target, annotated frame; `/state` values match the overlay |
+| P2-T16 | Simulate flaky USB (VM with limited bandwidth, or unplug/replug on the Pi): corrupt frames during capture, then recovery | Corrupt frames are dropped (no gray bands in the preview, no bogus level changes); the service logs the reopen and resumes without a restart |
 
 Detection targets in tests are **proposed acceptance thresholds** for a college demonstration, not measured results. Report actual measured counts rather than presenting targets as achievements.
 
@@ -198,3 +205,4 @@ Detection targets in tests are **proposed acceptance thresholds** for a college 
 - HSV masks detect appearance, not semantics; the detected item is not necessarily rubbish.
 - A single camera ROI cannot guarantee robust depth, obstacle clearance or collision prevention.
 - Tracking distinct objects or classifying rubbish types is **not** required. This is deliberate scope control to keep the project manageable.
+- Performance note (Pi 3 target): ~10 fps processing at 640×480 capture with a downscaled processing buffer is the expected budget; the capture thread + integrity check tolerate USB bandwidth hiccups, but a chronically undersized USB path (e.g. the VMware USB 1.1 virtual controller seen during development) still yields a choppy preview — fix the transport, not just the software.
