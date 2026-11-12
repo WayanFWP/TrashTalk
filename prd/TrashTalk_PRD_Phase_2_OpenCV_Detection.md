@@ -36,10 +36,21 @@ The detector core (frame → mask → contour → debounce counters) must not kn
 |---|---|---|
 | Log | 2 | Print debounce transitions with timestamps |
 | Preview window | 2 | Draw ROI, bounding box, mask and status text; disable for headless use |
+| **Browser preview** (MJPEG) | 2 | Serve the annotated frame as an MJPEG stream over HTTP, for watching detector output in a browser; embeddable in the WRC later |
 | **Console emitter** (`--emit-console`) | 2 (throwaway bridge) | Print `object 1` / `object 0` on published level changes, for piping into `./trashtalk` |
 | Shared memory | 3 | Write `object_present` + `vision_heartbeat` under the flock |
 
 Phase 3 adds one sink and **does not touch the detection code**. The console bridge is **deleted from the demo path** once shared memory works (it may remain in the repo as a testing aid).
+
+### Browser preview (MJPEG)
+
+`vision_service.py` runs a tiny HTTP server so the detector's live result is visible from any browser on the demo network — replacing the desktop preview window as the primary way to see what the robot sees:
+
+- `GET /stream` — MJPEG stream of the **annotated frame**: floor ROI box, detection bounding box, HSV mask thumbnail, and a status overlay (`raw`, positive/negative counters, published `object_present` level, FPS).
+- `GET /` — minimal debug page embedding the stream plus the current debounce state as text.
+- The stream is **embeddable**: the WRC (Phase 1.5) can later point an `<img>` at `http://<robot>:<port>/stream` — no new API needed.
+- The preview server must **never block the detection loop** (frame serving in a background thread; a slow client is dropped, not awaited).
+- Preview HTTP is **optional/disablable** for headless runs, same as the desktop window.
 
 ### Throwaway bridge (Phase 2 only)
 
@@ -65,6 +76,7 @@ The emitter prints exactly the Phase 1 console grammar (`object 1`, `object 0`) 
 | P2-R10 | Object persistence or one-frame tracking loss must not generate a repeated mock after cooldown. |
 | P2-R11 | Accept a **recorded clip** as input instead of the camera, so detection is testable deterministically without hardware. |
 | P2-R12 | Provide a **calibration mode** that shows the live HSV mask and lets thresholds/ROI be tuned without editing core logic. |
+| P2-R13 | Serve a browser preview (MJPEG `/stream` + minimal `/` page) showing the annotated frame and debounce state; it must not block the detection loop, must handle slow clients by dropping frames, and must be disablable. |
 
 ## 6. Detection pipeline
 
@@ -139,7 +151,9 @@ MIN_CONTOUR_AREA      calibrated against resolution and target distance
 DETECT_FRAMES         default 3
 CLEAR_FRAMES          default 5
 SHOW_PREVIEW          true on desktop, false on headless Pi
-SINK                  log | preview | console | shm (shm added in Phase 3)
+PREVIEW_HTTP          flag: enable the MJPEG browser preview
+PREVIEW_HTTP_PORT     default 8081 (keep distinct from the 1.5A web server port)
+SINK                  log | preview | http | console | shm (shm added in Phase 3)
 ```
 
 Treat FPS as a prototype goal, not a performance guarantee for every Raspberry Pi configuration. Camera Module 3 may require an appropriate camera backend rather than `cv2.VideoCapture(0)`; test the available camera stack before demo day.
@@ -160,13 +174,15 @@ Treat FPS as a prototype goal, not a performance guarantee for every Raspberry P
 | P2-T10 | Calibration mode: tune HSV for a new object color | Mask preview shows clean segmentation; values saved to config |
 | P2-T11 | 10 placements at known demo positions | **Development target:** at least 8/10 cause detection within a few processed frames |
 | P2-T12 | 10 no-target checks in demo conditions | **Development target:** no more than 2/10 false triggers |
+| P2-T13 | Open `http://<host>:8081/stream` in a browser during P2-T02/P2-T04 | Annotated stream shows ROI, bounding box and debounce state matching the log; a stalled/slow client does not stall detection |
+| P2-T14 | Run headless with preview HTTP disabled | No crash; detection and console bridge still work |
 
 Detection targets in tests are **proposed acceptance thresholds** for a college demonstration, not measured results. Report actual measured counts rather than presenting targets as achievements.
 
 ## 11. Deliverables and definition of done
 
 - `python/vision_service.py` with detection logic independent of sinks.
-- Sinks: log, preview, and the `--emit-console` throwaway bridge.
+- Sinks: log, desktop preview, **MJPEG browser preview (`/stream`)**, and the `--emit-console` throwaway bridge.
 - Clip input + calibration mode work without touching the camera.
 - A configuration file or constants allow calibrating target color and ROI without editing core logic.
 - A short test log or video demonstrates stable detection and absence re-arming.

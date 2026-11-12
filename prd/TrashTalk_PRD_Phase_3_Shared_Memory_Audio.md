@@ -132,10 +132,22 @@ C++ selects `clip_id`; selection logic is pure C++ and was unit-tested from the 
 - A freshly started audio worker uses the currently shared request ID as its baseline unless the developer explicitly starts a new request, preventing replay of an old command.
 - Since `flock` locks the mapped file descriptor, a process exit releases the lock automatically.
 
-## 6. Audio backend
+## 6. Audio preparation and backend
+
+### Audio converter script: `tools/convert_audio.py`
+
+Recordings are made once (phone/voice recorder produces mp3/mp4/m4a); the script prepares them for the demo:
+
+1. Input: one or more source audio files from `assets/recordings/` (mp3/mp4/m4a — anything `ffmpeg` reads), passed as arguments or converted in batch.
+2. Convert each to demo-ready **WAV**: 16-bit PCM, mono, 44.1 kHz (safe default for `aplay`), written to **`assets/clips/`**.
+3. Read each converted clip's duration via `ffprobe` and **auto-generate/update `config/clips.csv`** (`id,file,duration_ms`) — new files get the next free ID; existing entries are refreshed (duration) but keep their ID.
+4. Fail loudly and change nothing if `ffmpeg`/`ffprobe` is missing or a file cannot be converted — never a partial manifest.
+5. `ffmpeg` must be installed by the developer (see permissions policy — no automatic installs).
+
+### Backend
 
 - **Default:** `aplay` (ALSA) playing WAV files — lowest latency on the Pi.
-- **Conversion:** mp4/m4a sources are converted to WAV offline when building the manifest (one-time step, documented in README); the service only plays WAV at runtime.
+- **Conversion:** `tools/convert_audio.py` converts recorded mp3/mp4/m4a from `assets/recordings/` to WAV in `assets/clips/` and updates `config/clips.csv` (see above); the service only plays WAV at runtime.
 - **Mock backend:** sleeps `duration_ms` — for speaker-free tests and CI.
 - Backend selection is configuration; the C++ FSM and contract do not change between backends.
 
@@ -156,6 +168,7 @@ C++ selects `clip_id`; selection logic is pure C++ and was unit-tested from the 
 | P3-R11 | Timeout is **per clip**: `duration_ms + 3 s`, not a fixed value. |
 | P3-R12 | The shuffle-bag invariants (no repeat before exhaustion, cancel-returns, error-consumes, explicit-ID-free) hold under a seeded RNG in unit tests. |
 | P3-R13 | Python refuses to start on a missing clip file or a manifest mismatch. |
+| P3-R14 | `tools/convert_audio.py` converts mp3/mp4/m4a recordings to 16-bit PCM mono 44.1 kHz WAV in `assets/clips/` and updates `config/clips.csv` (via `ffprobe`); it must fail cleanly with no partial manifest update when `ffmpeg` is missing or a file is unreadable. |
 
 ## 8. Development tasks
 
@@ -163,10 +176,11 @@ C++ selects `clip_id`; selection logic is pure C++ and was unit-tested from the 
 2. Add Python `ipc.py` with matching constants, offsets, locking helpers and validation.
 3. Milestone A: add the shm sink to `vision_service.py`; remove `--emit-console` from the demo path.
 4. Add `config/clips.csv` + manifest validation on both sides.
-5. Implement the shuffle bag in C++ (unit-testable from the console, seeded RNG) if not already merged from Phase 1.
-6. Milestone B: add `audio_service.py` (`aplay`/mock backend) reading `audio_request_id` + `clip_id`.
-7. Replace Phase 1 manually typed `tts_done` with shared audio completion when in integration mode. Keep the manual testing adapter available.
-8. Make mock logs include request ID, clip ID and relevant state.
+5. Add `tools/convert_audio.py`: batch-convert `assets/recordings/*.{mp3,mp4,m4a}` → `assets/clips/*.wav` (16-bit PCM mono 44.1 kHz) and regenerate `config/clips.csv` with `ffprobe` durations.
+6. Implement the shuffle bag in C++ (unit-testable from the console, seeded RNG) if not already merged from Phase 1.
+7. Milestone B: add `audio_service.py` (`aplay`/mock backend) reading `audio_request_id` + `clip_id`.
+8. Replace Phase 1 manually typed `tts_done` with shared audio completion when in integration mode. Keep the manual testing adapter available.
+9. Make mock logs include request ID, clip ID and relevant state.
 
 ## 9. Acceptance tests
 
@@ -184,6 +198,8 @@ C++ selects `clip_id`; selection logic is pure C++ and was unit-tested from the 
 | P3-T10 | Mismatched protocol version | Worker reports mismatch and does not corrupt fields |
 | P3-T11 | Seed shuffle bag, run full exhaustion cycle | No repeats before exhaustion; no back-to-back repeat across the boundary |
 | P3-T12 | Cancel active clip, then let bag run | Canceled clip is playable again before exhaustion; error/timeout consumes its clip |
+| P3-T13 | Run `tools/convert_audio.py` on sample mp3/mp4 files | `assets/clips/` contains 16-bit PCM mono 44.1 kHz WAVs; `config/clips.csv` updated with correct durations; re-running keeps IDs stable |
+| P3-T14 | Run the converter without `ffmpeg`, or on a corrupt file | Clear error, non-zero exit; existing `config/clips.csv` unchanged |
 
 ## 10. Definition of done
 

@@ -118,18 +118,20 @@ Provide the **same controller-session and event interface** through BLE **only i
 |           [LEFT] [STOP] [RIGHT]    |
 |                [DOWN]              |
 |                                    |
-|     [ RELEASE CONTROLLER ]         |
+|   [ CONNECT ] / [ DISCONNECT ]     |
 |  Message/status: Robot stopped     |
 +------------------------------------+
 ```
 
 - Responsive touch targets large enough for a phone; no frontend framework necessary.
-- `pointerdown` starts the requested direction, `pointerup` / `pointercancel` / lost focus stops it. Keyboard arrow keys or WASD may be added for laptop testing.
-- While a direction is held, repeat the command every **100 ms** (adjustable target). A one-time `FORWARD` is **not** a latched indefinite movement command.
-- Send a session heartbeat every **500 ms** even if no button is pressed.
+- **Direction buttons are toggles, not hold-to-move** (revised after first use): the first tap starts the direction (e.g. `FORWARD`), and it continues until the user taps the **same active direction again**, taps **STOP**, or taps a different direction (last tap wins; the previous direction is stopped automatically). Keyboard arrow keys or WASD may be added for laptop testing.
+- While a toggle direction is active, the client still repeats the command every **100 ms** (adjustable target) to feed the server-side **motion lease** — the lease semantics are unchanged; only the start/stop trigger changes. A direction with no refresh is stopped by the lease exactly as before.
+- **Connection is an explicit toggle** (revised after first use): the page shows **CONNECT** when disconnected and **DISCONNECT** when connected. Tapping CONNECT claims a session; tapping DISCONNECT releases it. After an explicit DISCONNECT, the client must **not** auto-reclaim while the page stays open — reconnection happens only via CONNECT.
+  - **Known defect to fix:** the current `web/controller.js` status poll auto-re-claims whenever `!sessionId && pairToken` is true, so the controller silently reconnects after Release ("won't disconnect"). The auto-claim-on-open behavior is removed in favor of the explicit toggle.
+- Send a session heartbeat every **500 ms** while connected, even if no button is pressed.
 - Poll `/api/status` roughly every **500 ms** and show the current C++ state plus a visible connection indicator.
 - On `visibilitychange`, `blur`, or page shutdown, attempt `STOP` and/or release. **The server watchdog is still required**, because browsers cannot guarantee delivery of a final message when a page closes.
-- Include a `RELEASE CONTROLLER` action that immediately stops and gives control back to IDLE. A future speech-input control can be shown as **disabled / coming in Phase 4**, not as a working feature.
+- A future speech-input control can be shown as **disabled / coming in Phase 4**, not as a working feature.
 
 ## 7. State model and watchdog semantics
 
@@ -163,7 +165,7 @@ These are **software-demo target values**, not verified safe physical stopping t
 | Valid session claimed | `CONTROLLER_CONNECTED`; stop previous output, `→ TELEOP` |
 | `FORWARD` while TELEOP | Mock `FORWARD`, **unless** simulated front ultrasonic is inside the configured threshold; then `STOP` |
 | `BACKWARD`, `LEFT`, `RIGHT` while TELEOP | Mock specified motion (forward-only sensor is **not** full-direction safety) |
-| `STOP` or direction released | Immediately mock STOP; remain `TELEOP` |
+| `STOP` or direction toggled off | Immediately mock STOP; remain `TELEOP` |
 | Motion refresh watchdog expires | STOP; remain `TELEOP` |
 | Explicit release / heartbeat timeout | STOP; publish disconnect; `→ IDLE` |
 | Valid connection during `MOCKING` | STOP, cancel/invalidate mock speech request, reset face/lid, `→ TELEOP` |
@@ -243,16 +245,17 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 | P1.5-R02 | Must | Scan QR → load controller page from a phone on a reachable local network. |
 | P1.5-R03 | Must | QR page load alone does not set `controllerConnected`; an authorized session claim does. |
 | P1.5-R04 | Must | Valid claimed session changes state to `TELEOP` and sends mock STOP during transition. |
-| P1.5-R05 | Must | Buttons send press-and-hold commands and stop on release. |
+| P1.5-R05 | Must | Direction buttons are **toggles**: first tap starts the direction, tapping it again / STOP / another direction stops it. Only one direction is active at a time. |
 | P1.5-R06 | Must | Motion watchdog stops if command updates stop, without requiring the whole connection to expire. |
 | P1.5-R07 | Must | Session timeout or explicit release stops motion and returns to `IDLE`. |
-| P1.5-R08 | Must | Connection takeover from MOCKING cancels/invalidates mock TTS; stale results are ignored. |
+| P1.5-R08 | Must | Connection takeover from MOCKING cancels/invalidates the active clip request; stale results are ignored. |
 | P1.5-R09 | Must | C++ alone owns FSM and mock motors; HTTP handlers only enqueue validated events. |
 | P1.5-R10 | Must | Exactly one controller owns the manual slot at a time. |
 | P1.5-R11 | Must | Mock front-ultrasonic threshold still prevents `FORWARD` in `TELEOP`. |
 | P1.5-R12 | Must | Browser shows accurate Connected/Disconnected and IDLE/TELEOP statuses. |
 | P1.5-R13 | Must | No real STM32, camera or TTS service is needed to demonstrate the phase. |
 | P1.5-R14 | Should | Reject stale or duplicated sequenced control commands. |
+| P1.5-R16 | Must | Connection is an explicit **CONNECT/DISCONNECT toggle**. After an explicit DISCONNECT the client must not auto-reclaim while the page stays open; reconnection only via CONNECT. (Fixes the observed silent-reconnect defect.) |
 | P1.5-R15 | Optional | BLE GATT route can claim, command, heartbeat and release through the **same event adapter**, on explicitly supported client hardware. |
 
 ## 11. Implementation tasks, in order
@@ -263,10 +266,11 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 2. **Implement an in-process `ControllerInputAdapter`** with a thread-safe event queue; preserve the Phase 1 CLI input adapter for tests.
 3. **Add session management**: pairing token, one active session, connect/release events, heartbeats and expiry timestamps.
 4. **Implement HTTP routes** for session claim, heartbeat, commands, status and release. Log connection, command and timeout events in the terminal.
-5. **Build the phone control page** with directional press/hold, STOP, session status and Release Controller.
+5. **Build the phone control page** with directional **toggles**, STOP, session status and an explicit **CONNECT/DISCONNECT** toggle (no auto-claim after release).
 6. **Generate and display the QR** for the host's reachable LAN URL; verify the phone can actually load it on the same network.
 7. **Implement motion lease and session lease**. Confirm browser lock, network loss, and forced page close do not leave simulated motors moving.
-8. **Run Phase 1 regression tests** plus the Phase 1.5 acceptance tests below. Do not proceed until mode switching and loss-of-contact behavior are predictable.
+8. **Fix the silent-reconnect defect**: remove the status-poll auto-reclaim (`!sessionId && pairToken`) so DISCONNECT sticks; reconnection only via CONNECT.
+9. **Run Phase 1 regression tests** plus the Phase 1.5 acceptance tests below. Do not proceed until mode switching and loss-of-contact behavior are predictable.
 
 ### 1.5B — BLE (optional, separate workstream)
 
@@ -283,16 +287,18 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 | P1.5-T02 | Scan QR with phone on same network | Web UI loads and shows initial pairing/connection state |
 | P1.5-T03 | Only open `GET /`, do not accept session | `controllerConnected` remains false |
 | P1.5-T04 | Web UI claims valid session | Exactly one connect event; `IDLE → TELEOP`, initial STOP |
-| P1.5-T05 | Hold `UP` 2 s then release | Repeated simulated FORWARD while held, STOP on release |
-| P1.5-T06 | Hold `UP`, then cut control-command updates while heartbeat continues | STOP within configured **motion lease**; remains TELEOP |
+| P1.5-T05 | Tap `UP` once, then tap `UP` again | FORWARD starts on the first tap, STOP on the second; no hold required |
+| P1.5-T06 | Tap `UP`, then tap `RIGHT` | RIGHT starts and FORWARD stops automatically (one active direction) |
+| P1.5-T07 | Active direction, then cut control-command updates while heartbeat continues | STOP within configured **motion lease**; remains TELEOP |
 | P1.5-T07 | Disconnect Wi-Fi / kill browser process during motion | STOP after command lease, then `TELEOP → IDLE` after session expiry |
-| P1.5-T08 | Press Release Controller | Immediate STOP, session invalidated, returns to IDLE |
+| P1.5-T08 | Tap DISCONNECT while a direction is active | Immediate STOP, session invalidated, returns to IDLE |
 | P1.5-T09 | Connect a second phone while first is active | Second cannot issue movement; first retains authority |
-| P1.5-T10 | Set simulated front distance to 5 cm, hold UP | FORWARD rejected and STOP logged |
-| P1.5-T11 | Trigger mock in IDLE, connect web remote before TTS completes | C++ enters TELEOP; late TTS completion ignored |
+| P1.5-T10 | Set simulated front distance to 5 cm, activate UP | FORWARD rejected and STOP logged |
+| P1.5-T11 | Trigger mock in IDLE, connect web remote before playback completes | C++ enters TELEOP; late clip completion ignored |
 | P1.5-T12 | Try malformed session, stale seq or unknown command | HTTP rejects; no FSM motor action |
 | P1.5-T13 | Stay connected without movement input for 10 s | Connection remains TELEOP via heartbeat; motors remain STOP |
 | P1.5-T14 | Restart server | Old session IDs are no longer accepted; fresh pairing works |
+| P1.5-T15 | Tap DISCONNECT, leave the page open 10 s | Status stays OFFLINE; **no silent re-claim**; tapping CONNECT reconnects |
 | P1.5B-T01 | **Optional BLE:** claim from supported phone | Valid BLE claim leads to TELEOP; raw OS pairing alone does not |
 | P1.5B-T02 | **Optional BLE:** disconnect mid-motion | Motion stops, then lease expires back to IDLE |
 | P1.5B-T03 | **Optional BLE:** Wi-Fi controller is already active | BLE claim denied until existing controller releases or times out |
@@ -303,9 +309,10 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 
 - A real phone opens the controller page after scanning the QR and sends authenticated control commands to the **C++ Phase 1 FSM**.
 - The browser's *Connected* indication corresponds to an active server-side session (not merely a scanned URL).
-- Mode switching, press/hold commands, release STOP, heartbeat timeout, single-owner restriction and simulated ultrasonic protection work.
+- Mode switching, toggle direction commands, disconnect STOP, heartbeat timeout, single-owner restriction and simulated ultrasonic protection work.
+- Tapping DISCONNECT reliably disconnects and the page does not silently reconnect (P1.5-T15).
 - The robot logic continues to update when the webpage is disconnected or slow.
-- P1.5-T01 through P1.5-T14 pass; no camera, real TTS, BLE or STM32 is required.
+- P1.5-T01 through P1.5-T15 pass; no camera, real audio, BLE or STM32 is required.
 
 **Phase 1.5B is complete separately only if** BLE device selection, session claims, commands, disconnect behavior and ownership checks are demonstrated on a real supported phone. Do not claim it works without actual BLE hardware/browser testing.
 
