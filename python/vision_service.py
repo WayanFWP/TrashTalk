@@ -292,6 +292,13 @@ def open_source(cfg, args):
     else:
         cap = cv2.VideoCapture(int(args.camera or cfg["camera_index"]))
         src = f"camera index {args.camera or cfg['camera_index']}"
+        # Negotiate a real capture mode BEFORE sizing: forcing the wrong
+        # fourcc/size pair yields garbled green frames (e.g. YUYV requested
+        # at a size the camera only supports in MJPG).
+        fourcc = str(cfg.get("camera_fourcc") or "").strip().upper()
+        if fourcc:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+            src += f" fourcc={fourcc}"
     if args.width:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(args.width))
     if args.height:

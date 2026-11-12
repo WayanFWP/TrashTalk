@@ -3,6 +3,7 @@
 # Calibrate HSV/ROI for the chosen demo object (see PRD §9, P2-R12).
 {
   "camera_index": 0,
+  "camera_fourcc": "MJPG",    // force a mode the camera actually supports
   "clip_path": "",            // recorded clip instead of camera ("" = camera)
   "frame_width": 640,
   "frame_height": 480,
