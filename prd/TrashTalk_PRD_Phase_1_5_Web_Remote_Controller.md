@@ -131,6 +131,7 @@ Provide the **same controller-session and event interface** through BLE **only i
 - Send a session heartbeat every **500 ms** while connected, even if no button is pressed.
 - Poll `/api/status` roughly every **500 ms** and show the current C++ state plus a visible connection indicator.
 - On `visibilitychange`, `blur`, or page shutdown, attempt `STOP` and/or release. **The server watchdog is still required**, because browsers cannot guarantee delivery of a final message when a page closes.
+- **Vision panel (Phase 2 integration, revised after first use):** the page shows a collapsible **Vision** panel embedding the **raw camera stream** (`<img>` at `http://<same-host>:8081/raw`, host taken from the page URL) plus a one-line status `object_present: 0/1` polled from `:8081/state` every ~500 ms. If the vision service is not running, the panel shows a **"Vision offline"** placeholder — the controller keeps working with no errors. The full Input → Process → Output progression stays on the vision service's own page (`:8081`), which can be opened side by side.
 - A future speech-input control can be shown as **disabled / coming in Phase 4**, not as a working feature.
 
 ## 7. State model and watchdog semantics
@@ -256,6 +257,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 | P1.5-R13 | Must | No real STM32, camera or TTS service is needed to demonstrate the phase. |
 | P1.5-R14 | Should | Reject stale or duplicated sequenced control commands. |
 | P1.5-R16 | Must | Connection is an explicit **CONNECT/DISCONNECT toggle**. After an explicit DISCONNECT the client must not auto-reclaim while the page stays open; reconnection only via CONNECT. (Fixes the observed silent-reconnect defect.) |
+| P1.5-R17 | Should | **Vision panel:** embed the raw stream from the Phase 2 detector (`:8081/raw`) with an `object_present` status line (`:8081/state`); degrade to a "Vision offline" placeholder when the detector is not running, without affecting control. |
 | P1.5-R15 | Optional | BLE GATT route can claim, command, heartbeat and release through the **same event adapter**, on explicitly supported client hardware. |
 
 ## 11. Implementation tasks, in order
@@ -299,6 +301,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 | P1.5-T13 | Stay connected without movement input for 10 s | Connection remains TELEOP via heartbeat; motors remain STOP |
 | P1.5-T14 | Restart server | Old session IDs are no longer accepted; fresh pairing works |
 | P1.5-T15 | Tap DISCONNECT, leave the page open 10 s | Status stays OFFLINE; **no silent re-claim**; tapping CONNECT reconnects |
+| P1.5-T16 | Vision service running, then killed, while the page stays open | Panel shows the raw stream + `object_present` status; after the kill it shows "Vision offline" and control still works |
 | P1.5B-T01 | **Optional BLE:** claim from supported phone | Valid BLE claim leads to TELEOP; raw OS pairing alone does not |
 | P1.5B-T02 | **Optional BLE:** disconnect mid-motion | Motion stops, then lease expires back to IDLE |
 | P1.5B-T03 | **Optional BLE:** Wi-Fi controller is already active | BLE claim denied until existing controller releases or times out |
@@ -311,8 +314,9 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 - The browser's *Connected* indication corresponds to an active server-side session (not merely a scanned URL).
 - Mode switching, toggle direction commands, disconnect STOP, heartbeat timeout, single-owner restriction and simulated ultrasonic protection work.
 - Tapping DISCONNECT reliably disconnects and the page does not silently reconnect (P1.5-T15).
+- The vision panel embeds the raw stream and degrades gracefully when the detector is off (P1.5-T16).
 - The robot logic continues to update when the webpage is disconnected or slow.
-- P1.5-T01 through P1.5-T15 pass; no camera, real audio, BLE or STM32 is required.
+- P1.5-T01 through P1.5-T16 pass; no camera, real audio, BLE or STM32 is required.
 
 **Phase 1.5B is complete separately only if** BLE device selection, session claims, commands, disconnect behavior and ownership checks are demonstrated on a real supported phone. Do not claim it works without actual BLE hardware/browser testing.
 
