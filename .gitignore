@@ -1,5 +1,5 @@
-AGENTS.md
-.codex
-.opencode
+# Generated Phase 2 test clips (recreate: .env/bin/python tools/make_test_clips.py)
+tests/vision_data/
 
-build/
+# Python cache
+__pycache__/
