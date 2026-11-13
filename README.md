@@ -131,3 +131,6 @@ single-writer fields per `include/shared_contract.hpp` / `python/ipc.py`):
 - Backends: `aplay` (default; WAV via ALSA) or `mock` (sleeps
   `duration_ms` — speaker-free tests/CI). `--backend auto` falls back to
   mock when `aplay` is not installed.
+- Live interface view: `python3 tools/node_graph.py` → http://localhost:8082/
+  (rqt_graph-style page: the three nodes with heartbeat-based liveness colors,
+  arrows labeled with the live field values; read-only spectator).
