@@ -62,32 +62,47 @@ class Detector:
         self.object_present = False
 
     def raw_detect(self, frame):
-        """Pipeline (PRD §6): crop ROI -> HSV mask -> morphology -> contours."""
         cfg = self.cfg
         h, w = frame.shape[:2]
         y0 = int(h * cfg["roi_y_start_ratio"])
-        roi = frame[y0:h, :]
-        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        lower = np.array(cfg["hsv_lower"], dtype=np.uint8)
-        upper = np.array(cfg["hsv_upper"], dtype=np.uint8)
-        mask = cv2.inRange(hsv, lower, upper)
+        hsv = cv2.cvtColor(frame[y0:h, :], cv2.COLOR_BGR2HSV)
         k = int(cfg.get("morph_kernel", 3))
-        if k > 0:
-            kernel = np.ones((k, k), np.uint8)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
-                                       cv2.CHAIN_APPROX_SIMPLE)
-        bbox = None
-        if contours:
-            c = max(contours, key=cv2.contourArea)
-            min_area = float(cfg["min_contour_area"]) * getattr(self,
-                                                                "area_scale",
-                                                                1.0)
-            if cv2.contourArea(c) >= min_area:
-                x, y, cw, ch = cv2.boundingRect(c)
-                bbox = (x, y + y0, cw, ch)  # back into full-frame coordinates
-        return mask, bbox, y0
+        kernel = np.ones((k, k), np.uint8) if k > 0 else None
+        md = int(cfg.get("merge_dist", 0))
+        merge_k = (cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+                                             (2 * md + 1, 2 * md + 1))
+                   if md > 0 else None)
+        min_area = float(cfg["min_contour_area"]) * getattr(self, "area_scale", 1.0)
+
+        combined = np.zeros(hsv.shape[:2], np.uint8)
+        dets = []
+        for t in cfg["targets"]:
+            m = np.zeros(hsv.shape[:2], np.uint8)
+            for lo, hi in t["ranges"]:
+                m |= cv2.inRange(hsv, np.array(lo, np.uint8),
+                                      np.array(hi, np.uint8))
+            if kernel is not None:
+                m = cv2.morphologyEx(m, cv2.MORPH_OPEN, kernel)
+                m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, kernel)
+            combined |= m
+
+            grouped = cv2.dilate(m, merge_k) if merge_k is not None else m
+            cs, _ = cv2.findContours(grouped, cv2.RETR_EXTERNAL,
+                                     cv2.CHAIN_APPROX_SIMPLE)
+            for c in cs:
+                gx, gy, gw, gh = cv2.boundingRect(c)
+                sub = m[gy:gy + gh, gx:gx + gw]
+                area = cv2.countNonZero(sub)          
+                if area < min_area:
+                    continue
+                bx, by, bw, bh = cv2.boundingRect(cv2.findNonZero(sub))
+                dets.append({"name": t["name"], "area": area,
+                             "bbox": (gx + bx, gy + by + y0, bw, bh)})
+
+        dets.sort(key=lambda d: -d["area"])
+        self.detections = dets
+        self.class_name = dets[0]["name"] if dets else None
+        return combined, dets, y0
 
     def update_level(self, raw_detected):
         """Debounced level (PRD §7): 3 positives -> 1, 5 negatives -> 0."""
@@ -103,15 +118,17 @@ class Detector:
                 self.object_present = False
         return self.object_present
 
-    def annotate(self, frame, mask, bbox, roi_y0, fps):
-        """Debug overlay: ROI box, bounding box, mask thumb, status text."""
+    def annotate(self, frame, mask, dets, roi_y0, fps):
         out = frame.copy()
         h, w = out.shape[:2]
         cv2.rectangle(out, (0, roi_y0), (w - 1, h - 1), (255, 200, 0), 2)
-        if bbox:
-            x, y, cw, ch = bbox
-            cv2.rectangle(out, (x, y), (x + cw, y + ch), (0, 255, 0), 2)
-        state = "RAW" if bbox else "-"
+        for d in dets:
+            x, y, cw, ch = d["bbox"]
+            col = (0, 255, 0)
+            cv2.rectangle(out, (x, y), (x + cw, y + ch), col, 2)
+            cv2.putText(out, d["name"], (x, max(12, y - 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+        state = f"{len(dets)} obj" if dets else "-"
         level = 1 if self.object_present else 0
         lines = [
             f"raw: {state}  +{self.positives} -{self.negatives}",
@@ -148,6 +165,7 @@ class PreviewHTTP:
         self.lock = threading.Lock()
         self.port = port
         self.boundary = "trashtalkframe"
+        self.cond = threading.Condition()
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -161,29 +179,36 @@ class PreviewHTTP:
                     self._page()
 
             def _stream(self, attr):
+                srv = self.server
                 self.send_response(200)
                 self.send_header("Content-Type",
-                                 f"multipart/x-mixed-replace; "
-                                 f"boundary={self.server.boundary}")
+                                f"multipart/x-mixed-replace; boundary={srv.boundary}")
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
+                with srv.cond:
+                    srv.viewers += 1
                 last = -1
                 try:
                     while True:
-                        with self.server.lock:
-                            if self.server.seq == last:
-                                self.server.seq_event.wait(timeout=0.5)
-                            frame = getattr(self.server, attr)  # JPEG bytes
-                            last = self.server.seq
+                        with srv.cond:
+                            if srv.seq == last:
+                                srv.cond.wait(timeout=1.0)
+                            if srv.seq == last:
+                                continue
+                            frame = getattr(srv, attr)
+                            last = srv.seq
                         if frame is None:
                             continue
-                        self.wfile.write(
-                            f"--{self.server.boundary}\r\n"
-                            "Content-Type: image/jpeg\r\n\r\n".encode())
+                        self.wfile.write(f"--{srv.boundary}\r\n"
+                                        "Content-Type: image/jpeg\r\n\r\n".encode())
                         self.wfile.write(frame)
                         self.wfile.write(b"\r\n")
                 except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass  # slow/stalled client dropped, not awaited
+                    pass
+                finally:
+                    with srv.cond:
+                        srv.viewers -= 1
+
 
             def _state(self):
                 d = self.server.detector
@@ -235,7 +260,8 @@ catch(e){}},500);</script></body></html>""").encode()
 
         srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
         srv.boundary = self.boundary
-        srv.lock = self.lock
+        srv.cond = self.cond
+        srv.viewers = 0
         srv.detector = self.detector
         srv.raw_flag = False
         srv.frame_raw = None   # JPEG bytes: input frame
@@ -252,22 +278,25 @@ catch(e){}},500);</script></body></html>""").encode()
                                        daemon=True)
 
     def publish(self, raw_frame, mask, annotated, raw_detected):
-        """Swap all three stage buffers; called from the detection loop."""
-        with self.lock:
-            for attr, img in (("frame_raw", raw_frame),
-                              ("frame_mask",
-                               cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
-                               if mask is not None else None),
-                              ("frame_out", annotated)):
-                if img is None:
-                    continue
-                ok, jpg = cv2.imencode(".jpg", img,
-                                       [cv2.IMWRITE_JPEG_QUALITY, 70])
-                if ok:
-                    setattr(self.srv, attr, jpg.tobytes())
-            self.srv.seq += 1
-            self.srv.raw_flag = bool(raw_detected)
-        self.seq_event.set()
+        srv = self.srv
+        srv.raw_flag = bool(raw_detected)
+        if srv.viewers == 0:
+            return
+        enc = {}
+        for attr, img in (("frame_raw", raw_frame),
+                        ("frame_mask", cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+                                        if mask is not None else None),
+                        ("frame_out", annotated)):
+            if img is None:
+                continue
+            ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 60])
+            if ok:
+                enc[attr] = jpg.tobytes()
+        with self.cond:
+            for attr, data in enc.items():
+                setattr(srv, attr, data)
+            srv.seq += 1
+            self.cond.notify_all()
 
     def start(self):
         self.thread.start()
@@ -293,6 +322,7 @@ class CameraCapture(threading.Thread):
         self.stop_flag = False
         self.reopens = 0
         self.last_good = time.time()
+        self.seq = 0
 
     def _open(self):
         cap = cv2.VideoCapture(int(self.args.camera or self.cfg["camera_index"]))
@@ -311,14 +341,13 @@ class CameraCapture(threading.Thread):
 
     @staticmethod
     def intact(frame):
-        """True unless the frame shows the truncation signature: a large
-        perfectly flat band (sensor noise keeps real rows slightly varied)."""
-        if frame is None or frame.std() < 2.0:
-            return False  # fully flat = truncated/lens-blocked filler
-        h = frame.shape[0]
-        row_std = frame.reshape(h, -1).std(axis=1)
-        flat = int((row_std < 1.0).sum())
-        return flat < max(4, int(0.08 * h))
+        if frame is None or frame.ndim != 3:
+            return False
+        sub = frame[::2, ::4]                       # 1/8 piksel
+        if sub.std() < 2.0:
+            return False
+        same = (sub[:, 1:] == sub[:, :-1]).all(axis=2).mean(axis=1)
+        return int((same > 0.9).sum()) < max(2, int(0.05 * sub.shape[0]))
 
     def latest(self):
         with self.lock:
@@ -337,6 +366,7 @@ class CameraCapture(threading.Thread):
             if ok and self.intact(f):
                 with self.lock:
                     self.frame = f
+                    self.seq += 1
                 self.last_good = time.time()
                 backoff = self.REOPEN_AFTER
             elif time.time() - self.last_good > backoff:
@@ -413,9 +443,16 @@ def main():
         if cap is None:
             return 1  # P2-R09: log and exit cleanly
 
+        last_seq = -1
         def get_frame():
-            ok, f = cap.read()
-            return f if ok else None
+            nonlocal last_seq
+            t = time.time()
+            while cam.seq == last_seq and time.time() - t < 0.5:
+                time.sleep(0.002)
+            if cam.seq == last_seq:
+                return None
+            last_seq = cam.seq
+            return cam.latest()
     else:
         cam = CameraCapture(cfg, args)
         cam.start()
@@ -471,10 +508,10 @@ def main():
                 continue
             frame = cv2.resize(frame, (fw, fh))
             proc = frame if (pw == fw and ph == fh) else cv2.resize(frame, (pw, ph))
-            mask, bbox, roi_y0 = detector.raw_detect(proc)
-            raw = bbox is not None
+            mask, dets, roi_y0 = detector.raw_detect(proc)
+            raw = bool(dets)
             detector.update_level(raw)
-            annotated = detector.annotate(proc, mask, bbox, roi_y0, fps)
+            annotated = detector.annotate(proc, mask, dets, roi_y0, fps)
 
             if http:
                 http.publish(frame, mask, annotated, raw)
@@ -552,8 +589,8 @@ def run_calibration(cfg, args, get_frame):
                             ("U_h", "U_s", "U_v")]
         cfg["roi_y_start_ratio"] = cv2.getTrackbarPos(roi_bar, win) / 100.0
         det = Detector(cfg)
-        mask, bbox, y0 = det.raw_detect(frame)
-        annotated = det.annotate(frame, mask, bbox, y0, 0.0)
+        mask, dets, y0 = det.raw_detect(frame)
+        annotated = det.annotate(frame, mask, dets, y0, 0.0)
         cv2.imshow(win, annotated)
         key = cv2.waitKey(30) & 0xFF
         if key == ord("s"):
