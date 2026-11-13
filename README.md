@@ -1,20 +1,24 @@
-# TrashTalk — Phase 1 (+1.5A web remote) + Phase 2 vision
+# TrashTalk — Phase 1 (+1.5A web remote) + Phase 2 vision + Phase 3 shm/audio
 
 Simplified interactive toy robot: detects a demo object (Phase 2), stops and
-"mocks" it with a predefined phrase (PRDs in `prd/`). Phase 1 implements
-behavior **entirely in simulation**: console FSM, no Python, no camera, no audio.
-Phase 1.5A adds the optional web remote (QR pairing + phone control page,
-toggle direction buttons + explicit CONNECT/DISCONNECT). Phase 2 adds the
-standalone OpenCV detector (`python/vision_service.py`).
+"mocks" it with a pre-recorded clip (PRDs in `prd/`). Phase 1 implements
+behavior **entirely in simulation**: console FSM, no Python, no camera, no
+audio. Phase 1.5A adds the optional web remote (QR pairing + phone control
+page, toggle direction buttons + explicit CONNECT/DISCONNECT). Phase 2 adds
+the standalone OpenCV detector (`python/vision_service.py`). Phase 3 wires
+both sides together through `/dev/shm/trashtalk_v1`: the vision flag
+(Milestone A) and audio clip playback via `python/audio_service.py`
+(Milestone B).
 
 ## Build
 
-Requires only g++ (CMake optional, see `CMakeLists.txt`):
+Requires g++ (C++17) and, for the Python services, the project venv at
+`.env/` (OpenCV + numpy; the audio service itself is stdlib-only):
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/trashtalk \
     src/main.cpp src/robot_controller.cpp src/mock_hardware.cpp \
-    src/web_server.cpp src/controller_session.cpp
+    src/web_server.cpp src/controller_session.cpp src/shared_memory.cpp
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
     tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp
 ```
@@ -24,12 +28,15 @@ g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
 ```sh
 ./build/trashtalk                   # Phase 1 interactive console (stdin events)
 ./build/trashtalk --web --port 8080 # Phase 1.5A web remote + FSM (same robot)
-./build/fsm_tests                   # P1-T01..T10 acceptance tests
+./build/trashtalk --shm             # Phase 3 integration over shared memory
+./build/fsm_tests                   # P1-T01..T10 + P3 shuffle-bag/timeout tests
 ```
 
 Commands: `connect` `disconnect` `forward/back/left/right/stop` `object 1|0`
-`distance <cm>` `tts_done [<id>]` `tts_error [<id>]` `status` `quit`.
-A bare `tts_done` completes the active request; `tts_done 7` simulates a stale one.
+`distance <cm>` `tts_done [<id>]` `tts_error [<id>]` `say <clip_id>` `status`
+`quit`. A bare `tts_done` completes the active request; `tts_done 7` simulates
+a stale one. `say` is the Phase 3 manual audio request (TELEOP only, does not
+consume the shuffle bag).
 
 Scripted demo:
 
@@ -83,10 +90,44 @@ Standalone detector; run it with the project venv at `.env/` (OpenCV + numpy):
   collapsible Vision panel with an `object_present` status line; it shows
   "Vision offline" when the detector isn't running.
 - The console bridge prints the Phase 1 grammar (`object 0|1`); diagnostics go
-  to stderr. Detection logic is sink-independent; shared memory arrives in Phase 3.
+  to stderr. Detection logic is sink-independent.
 - Deterministic test clips: `.env/bin/python tools/make_test_clips.py` →
   `tests/vision_data/` (empty floor, target entry, 2-frame occlusion, removal,
   persistent target). Clip-test results so far: empty stays 0; entry latches 1
   after 3 frames; occlusion does not drop the level; removal re-arms after 5
   frames; persistent target triggers the FSM exactly once (timeout → COOLDOWN
   → IDLE, no re-trigger).
+
+## Shared memory + audio (Phase 3)
+
+Three independent processes share `/dev/shm/trashtalk_v1` (512 B, flock,
+single-writer fields per `include/shared_contract.hpp` / `python/ipc.py`):
+
+```sh
+./build/trashtalk --shm                                    # FSM owner
+.env/bin/python python/vision_service.py --shm             # detector flag
+.env/bin/python python/audio_service.py                    # clip playback
+```
+
+- The C++ owner initializes the block (magic `0x4B4C5454`, version 1, fresh
+  session nonce); Python services attach late and re-baseline on a nonce
+  change instead of replaying old requests.
+- FSM requests a clip: shuffle bag (no repeat before exhaustion, no
+  back-to-back across reshuffle, cancel returns the clip, error/timeout
+  consumes it, manual `say` never draws). Per-clip timeout is
+  `duration_ms + 3 s`; missing audio worker just times out.
+- Takeover to TELEOP publishes `audio_cancel_id`; the worker answers
+  `status=4 canceled`; stale completions are ignored (request-ID check).
+- A vision heartbeat silence of > 2 s reports `VISION_STALE` and treats
+  detection as unavailable; a stale `object_present=1` never re-triggers.
+- End-to-end checks: `python3 tests/ipc_smoke_test.py` (plays both worker
+  roles over the real block).
+- Clip manifest `config/clips.csv` (id,file,duration_ms) is loaded by both
+  sides. Convert recordings: put mp3/mp4/m4a files in `assets/recordings/`
+  and run `python3 tools/convert_audio.py` (needs ffmpeg; produces 16-bit
+  PCM mono 44.1 kHz WAVs in `assets/clips/`, keeps stable ids on re-runs,
+  fails loudly without touching the manifest). `assets/clips/*.wav` are
+  sine-beep placeholders until real recordings replace them.
+- Backends: `aplay` (default; WAV via ALSA) or `mock` (sleeps
+  `duration_ms` — speaker-free tests/CI). `--backend auto` falls back to
+  mock when `aplay` is not installed.

@@ -1,9 +1,14 @@
-// Phase 1 (+1.5A) entry point.
+// Phase 1 (+1.5A) + Phase 3 entry point.
 //   trashtalk                 Phase 1 console simulation (stdin event lines)
 //   trashtalk --web [port]    web remote on the local network (default 8080);
 //                             the console remains a test adapter for scenario
 //                             inputs (distance, object, tts_*), but drive
 //                             commands yield to the active web session.
+//   trashtalk --shm           Phase 3 integration: /dev/shm/trashtalk_v1
+//                             carries the vision flag (Milestone A) and the
+//                             audio clip requests (Milestone B). Console
+//                             object/tts_* commands stay available as a
+//                             manual testing adapter.
 // Nonblocking Linux loop: select() + ~50 ms update tick, so timers (cooldown,
 // TTS timeout, web watchdog leases) keep running while the operator is idle.
 #include <sys/select.h>
@@ -19,6 +24,7 @@
 
 #include "controller_session.hpp"
 #include "robot_controller.hpp"
+#include "shared_memory.hpp"
 #include "web_server.hpp"
 
 #ifdef __linux__
@@ -46,14 +52,16 @@ bool IsConsoleDriveCommand(const std::string& cmd) {
 
 // Returns false when the line asks to quit.
 bool HandleLine(RobotController& robot, const std::string& line,
-                trashtalk::ControllerSessions* sessions) {
+                trashtalk::ControllerSessions* sessions,
+                trashtalk::ShmBridge* bridge) {
     if (line.empty()) return true;
     std::istringstream in(line);
     std::string cmd;
     in >> cmd;
 
     if (cmd == "status") {  // status prints the state after queued events settle
-        robot.Update();
+        if (bridge) bridge->Tick();
+        else robot.Update();
         std::cout << robot.Status() << std::endl;
         return true;
     }
@@ -105,6 +113,25 @@ bool HandleLine(RobotController& robot, const std::string& line,
         in >> cm;
         e.type = trashtalk::EventType::kObstacleDistance;
         e.distance_cm = cm;
+    } else if (cmd == "say") {
+        // Manual say: explicit clip over shm, TELEOP only, never consumes the
+        // shuffle bag (PRD Phase 3 §5).
+        std::string id_s;
+        in >> id_s;
+        if (!bridge) {
+            std::cout << "[WARN] say needs --shm (audio over shared memory)"
+                      << std::endl;
+            return true;
+        }
+        if (id_s.empty()) {
+            std::cout << "[WARN] usage: say <clip_id>" << std::endl;
+            return true;
+        }
+        std::string err;
+        if (!bridge->Say(static_cast<std::uint32_t>(std::stoul(id_s)), err)) {
+            std::cout << "[WARN] say rejected: " << err << std::endl;
+        }
+        return true;
     } else if (cmd == "quit") {
         return false;
     } else {
@@ -136,9 +163,11 @@ void PrintPairUrls(const std::string& token, int port) {
 
 int main(int argc, char** argv) {
     bool web_mode = false;
+    bool shm_mode = false;
     int port = 8080;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--web") web_mode = true;
+        else if (std::string(argv[i]) == "--shm") shm_mode = true;
         else if (i + 1 < argc && std::string(argv[i]) == "--port") port = std::stoi(argv[++i]);
     }
 
@@ -164,12 +193,55 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Phase 3: shared-memory owner (C++ initializes magic/version/nonce before
+    // any Python worker attaches), clip manifest + shuffle bag, FSM bridge.
+    std::unique_ptr<trashtalk::SharedBus> bus;
+    std::unique_ptr<trashtalk::ShuffleBag> bag;
+    std::unique_ptr<trashtalk::ShmBridge> bridge;
+    if (shm_mode) {
+        std::string err;
+        bus = trashtalk::SharedBus::Create(trashtalk::kShmPath, err);
+        if (!bus) {
+            std::cerr << "[IPC] failed to create " << trashtalk::kShmPath
+                      << ": " << err << std::endl;
+            return 1;
+        }
+        trashtalk::ClipManifest clips =
+            trashtalk::LoadClipManifest("config/clips.csv", err);
+        if (clips.empty()) {
+            std::cout << "[IPC] WARN: clip manifest unusable (" << err
+                      << "); mocking will rely on the default timeout" << std::endl;
+        } else {
+            std::vector<std::uint32_t> ids;
+            for (const auto& [id, info] : clips) {
+                std::cout << "[IPC] clip " << id << " " << info.file
+                          << " (" << info.duration_ms << " ms)" << std::endl;
+                ids.push_back(id);
+            }
+            bag = std::make_unique<trashtalk::ShuffleBag>(ids);
+        }
+        if (!bag) bag = std::make_unique<trashtalk::ShuffleBag>(
+            std::vector<std::uint32_t>{});  // empty bag: Draw() -> none
+        bridge = std::make_unique<trashtalk::ShmBridge>(robot, hw, *bus, *bag,
+                                                        clips);
+        bridge->AttachMockStartHook();
+        std::cout << "[IPC] owner of " << trashtalk::kShmPath
+                  << " (session nonce " << bus->session_nonce() << ")" << std::endl;
+    }
+
+    // One tick: with shm the bridge wraps robot.Update() (vision events in,
+    // robot outputs out in the same pass); without shm it is the Phase 1 loop.
+    const auto tick = [&] {
+        if (bridge) bridge->Tick();
+        else robot.Update();
+    };
+
     std::string pending;
     char buf[512];
     bool running = true;
     bool stdin_open = true;  // web mode survives a closed stdin (background runs)
     while (running) {
-        robot.Update();
+        tick();
 
         // Web watchdog leases -> FSM-level signals (session expiry disconnects).
         if (sessions) {
@@ -205,14 +277,15 @@ int main(int argc, char** argv) {
             while (running && (pos = pending.find('\n')) != std::string::npos) {
                 std::string line = pending.substr(0, pos);
                 pending.erase(0, pos + 1);
-                robot.Update();  // settle queued state before this line's event
-                if (!HandleLine(robot, line, sessions.get())) running = false;
+                tick();  // settle queued state before this line's event
+                if (!HandleLine(robot, line, sessions.get(), bridge.get()))
+                    running = false;
             }
-            robot.Update();  // handle freshly posted events immediately
+            tick();  // handle freshly posted events immediately
         }
     }
 
-    robot.Update();
+    tick();
     hw.SetMotion(MotionCommand::kStop);  // quit: stop motors before exit
     std::cout << "[STATE] exited" << std::endl;
     return 0;

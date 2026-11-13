@@ -13,6 +13,16 @@ std::uint32_t RobotController::active_request_id() const {
     const std::lock_guard<std::mutex> lock(mtx_);
     return speech_request_id_;
 }
+
+void RobotController::SetMockStartHook(std::function<std::chrono::milliseconds()> hook) {
+    const std::lock_guard<std::mutex> lock(mtx_);
+    mock_start_ = std::move(hook);
+}
+
+std::uint32_t RobotController::NextRequestId() {
+    const std::lock_guard<std::mutex> lock(mtx_);
+    return ++request_counter_;
+}
 namespace {
 
 void Log(const std::string& line) {
@@ -101,8 +111,11 @@ void RobotController::TransitionTo(RobotState next) {
         case RobotState::kMocking: {
             hw_.SetMotion(MotionCommand::kStop);  // P1-R05: STOP before anything else
             speech_request_id_ = ++request_counter_;  // monotonic for the session
+            // Phase 3: per-clip timeout (duration_ms + 3 s) via the hook; the
+            // fixed cfg_.tts_timeout stays the Phase 1 fallback.
+            const auto timeout = mock_start_ ? mock_start_() : cfg_.tts_timeout;
             speech_deadline_ = now_() + std::chrono::duration_cast<TimePoint::duration>(
-                                             cfg_.tts_timeout);
+                                              timeout);
             Log("[TTS] request=" + std::to_string(speech_request_id_) +
                 " mock phrase requested");
             hw_.SetFace(FaceMode::kAngry);

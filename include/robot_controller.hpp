@@ -42,6 +42,14 @@ public:
     std::uint32_t active_request_id() const;
     std::string Status() const;
 
+    // Phase 3: set once at startup. Called exactly once when MOCKING starts;
+    // returns the per-clip playback timeout (duration_ms + 3 s). Without a
+    // hook the fixed cfg.tts_timeout applies (Phase 1 console behavior).
+    void SetMockStartHook(std::function<std::chrono::milliseconds()> hook);
+    // Monotonic request id from the same session counter (manual `say`);
+    // ids are never reused within a session (P3-R03).
+    std::uint32_t NextRequestId();
+
 private:
     void TransitionTo(RobotState next);
     void HandleEvent(const Event& e);
@@ -53,6 +61,7 @@ private:
     HardwareIface& hw_;
     ControllerConfig cfg_;
     std::function<TimePoint()> now_;
+    std::function<std::chrono::milliseconds()> mock_start_;  // per-clip timeout hook
 
     std::vector<Event> events_;
     RobotState state_{RobotState::kIdle};

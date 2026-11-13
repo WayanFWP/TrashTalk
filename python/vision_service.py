@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""TrashTalk Phase 2 — standalone OpenCV object detector.
+"""TrashTalk Phase 2/3 — standalone OpenCV object detector.
 
 Standalone camera/clip service: detects a visually distinct demo object in a
 floor ROI and publishes one debounced `object_present` level. Detection logic
 is independent of output sinks (log / desktop preview / MJPEG browser preview /
-`--emit-console` throwaway bridge). No classification, no clip selection — the
-C++ FSM decides what the flag means (PRD Phase 2).
+shared memory / `--emit-console` test adapter). No classification, no clip
+selection — the C++ FSM decides what the flag means (PRD Phase 2).
+
+Phase 3 demo path (Milestone A): `--shm` publishes the debounced level plus a
+per-frame `vision_heartbeat` through /dev/shm/trashtalk_v1 for the C++ FSM
+(the console bridge stays available as a manual test adapter only).
 
 Examples:
   python3 python/vision_service.py                       # camera + log + http
   python3 python/vision_service.py --clip tests/vision_data/target_floor.mp4
+  python3 python/vision_service.py --shm                 # Phase 3 demo path
   python3 python/vision_service.py --emit-console | ./build/trashtalk
   python3 python/vision_service.py --calibrate           # HSV/ROI tuning view
 """
@@ -17,6 +22,7 @@ Examples:
 import argparse
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -24,6 +30,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ipc import OFF_OBJECT_PRESENT, OFF_VISION_HEARTBEAT, ShmClient, ShmError
 
 
 def vlog(msg):
@@ -384,7 +393,11 @@ def main():
     ap.add_argument("--calibrate", action="store_true",
                     help="HSV/ROI tuning view (P2-R12)")
     ap.add_argument("--emit-console", action="store_true",
-                    help="print `object 0/1` on level changes (console bridge)")
+                    help="print `object 0/1` on level changes (console bridge, "
+                         "manual test adapter; demo path is --shm)")
+    ap.add_argument("--shm", action="store_true",
+                    help="publish the debounced level + per-frame heartbeat to "
+                         "/dev/shm/trashtalk_v1 (Phase 3 demo path)")
     ap.add_argument("--no-preview", action="store_true",
                     help="disable desktop preview window")
     ap.add_argument("--no-http", action="store_true",
@@ -454,11 +467,28 @@ def main():
     prev_level = None
     fps = 0.0
     last_t = time.time()
+
+    # Milestone A sink: attach when the C++ owner has created the block; until
+    # then keep detecting (a late C++ start never blocks the camera loop).
+    shm = None
+    shm_next_try = 0.0
+    vision_hb = 0
+    if args.shm:
+        vlog("waiting for C++ shm owner ...")
+
     vlog(f"running (detect_frames={cfg['detect_frames']}, "
           f"clear_frames={cfg['clear_frames']}); 'q' quits")
 
     try:
         while True:
+            if args.shm and shm is None and time.time() >= shm_next_try:
+                try:
+                    shm = ShmClient()
+                    vlog(f"shared memory attached (session {shm.session:#x})")
+                except ShmError as e:
+                    vlog(f"shm attach failed: {e}; retrying")
+                    shm_next_try = time.time() + 2.0
+
             frame = get_frame()
             if frame is None:
                 if clip_mode:
@@ -485,6 +515,13 @@ def main():
                 if args.emit_console or cfg.get("emit_console"):
                     print(f"object {int(prev_level)}", flush=True)
 
+            if shm is not None:
+                # One locked transaction per processed frame: debounced level
+                # + heartbeat (the FSM guards staleness, not the level alone).
+                vision_hb = (vision_hb + 1) & 0xFFFFFFFF
+                shm.write_fields({OFF_VISION_HEARTBEAT: vision_hb,
+                                  OFF_OBJECT_PRESENT: int(detector.object_present)})
+
             if show:
                 cv2.imshow("TrashTalk vision", annotated)
                 if cv2.waitKey(delay) & 0xFF == ord("q"):
@@ -510,6 +547,11 @@ def main():
             cam.stop_flag = True
         if cap:
             cap.release()
+        if shm is not None:  # leave a clean level behind; staleness also covers this
+            try:
+                shm.write_fields({OFF_OBJECT_PRESENT: 0})
+            except (OSError, ShmError):
+                pass
         try:
             cv2.destroyAllWindows()
         except cv2.error:

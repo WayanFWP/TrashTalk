@@ -1,10 +1,15 @@
 // Phase 1 acceptance tests (P1-T01..P1-T10) from the PRD.
 // A injectable fake clock fast-forwards cooldown and timeouts; no real waiting.
 #include <cassert>
+#include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <optional>
+#include <random>
+#include <vector>
 
 #include "robot_controller.hpp"
+#include "shuffle_bag.hpp"
 
 namespace {
 
@@ -209,6 +214,73 @@ void T10() {
           "P1-T10", "object 0 then object 1 after cooldown allows one new mock");
 }
 
+// ---- Phase 3: shuffle bag invariants (P3-T11/T12) + per-clip timeout ----
+
+void SHUF01() {
+    // Full exhaustion cycle with a seeded RNG: no repeats inside a cycle,
+    // no back-to-back repeat across the reshuffle boundary (P3-R12).
+    ShuffleBag bag({1, 2, 3, 4, 5}, [](std::size_t n) {
+        static std::mt19937 engine(42u);
+        return std::uniform_int_distribution<std::size_t>(0, n - 1)(engine);
+    });
+    bool ok = true;
+    std::uint32_t prev = 0;
+    std::vector<std::uint32_t> cycle;
+    for (int i = 0; i < 40; ++i) {
+        const auto id = bag.Draw();
+        if (!id) { ok = false; break; }
+        if (cycle.empty() && prev != 0 && *id == prev) {
+            ok = false;  // back-to-back repeat across the reshuffle boundary
+            break;
+        }
+        if (std::find(cycle.begin(), cycle.end(), *id) != cycle.end()) {
+            ok = false;  // repeat before exhaustion
+            break;
+        }
+        cycle.push_back(*id);
+        if (cycle.size() == 5) cycle.clear();
+        prev = *id;
+    }
+    Check(ok, "P3-T11", "seeded bag: no repeat before exhaustion, none across reshuffle");
+}
+
+void SHUF02() {
+    // Canceled requests return the clip; done/error/timeout consume it.
+    ShuffleBag bag({1, 2, 3}, [](std::size_t n) { return n - 1; });
+    const auto a = bag.Draw();
+    const auto b = bag.Draw();
+    const auto c = bag.Draw();
+    const bool exhausted = bag.remaining() == 0 && a && b && c &&
+                           a != b && b != c && a != c;
+    bag.Return(*a);  // takeover canceled this one mid-clip
+    const bool returned = bag.remaining() == 1 && bag.Draw() == a;
+    const bool empty_after = bag.remaining() == 0;
+    // Single-clip manifest never deadlocks (boundary rule degrades gracefully).
+    ShuffleBag solo({7}, [](std::size_t n) { return n - 1; });
+    const bool solo_ok = solo.Draw() == std::optional<std::uint32_t>(7) &&
+                         solo.Draw() == std::optional<std::uint32_t>(7);
+    Check(exhausted && returned && empty_after && solo_ok, "P3-T12",
+          "cancel returns the clip to the bag; done/error/timeout consume it");
+}
+
+void HOOK01() {
+    // The mock-start hook supplies the per-clip playback timeout
+    // (duration_ms + 3 s in the bridge; 500 ms here proves the wiring).
+    Rig rig;
+    rig.robot.SetMockStartHook([] { return c::milliseconds(500); });
+    rig.robot.Post(Present());
+    Tick(rig.robot);
+    const bool mocking = rig.robot.state() == RobotState::kMocking &&
+                         rig.robot.active_request_id() == 1;
+    rig.clock.advance(c::milliseconds(499));
+    Tick(rig.robot);
+    const bool not_yet = rig.robot.state() == RobotState::kMocking;
+    rig.clock.advance(c::milliseconds(2));
+    Tick(rig.robot);
+    Check(mocking && not_yet && rig.robot.state() == RobotState::kCooldown,
+          "P3-T13", "hook-defined per-clip timeout fires instead of the 12 s default");
+}
+
 }  // namespace
 
 int main() {
@@ -222,6 +294,9 @@ int main() {
     T08();
     T09();
     T10();
+    SHUF01();
+    SHUF02();
+    HOOK01();
     std::cout << "\n" << g_failures << " failure(s)\n";
     return g_failures == 0 ? 0 : 1;
 }

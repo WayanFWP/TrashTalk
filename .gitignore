@@ -1,5 +1,9 @@
 # Generated Phase 2 test clips (recreate: .env/bin/python tools/make_test_clips.py)
 tests/vision_data/
 
+# Placeholder audio clips (recreate: put recordings in assets/recordings,
+# run tools/convert_audio.py; assets/recordings/ holds the local sources)
+assets/
+
 # Python cache
 __pycache__/
