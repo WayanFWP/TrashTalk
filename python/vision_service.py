@@ -30,7 +30,7 @@ def vlog(msg):
     """Diagnostic output on stderr; stdout stays clean for the console bridge."""
     print(f"[VISION] {msg}", file=sys.stderr, flush=True)
 
-GUI_OK = True  # set False when OpenCV has no window support (headless build)
+GUI_OK = False  # set False when OpenCV has no window support (headless build)
 
 
 def gui_available():
@@ -295,7 +295,7 @@ class CameraCapture(threading.Thread):
         self.last_good = time.time()
 
     def _open(self):
-        cap = cv2.VideoCapture(int(self.args.camera or self.cfg["camera_index"]))
+        cap = cv2.VideoCapture(int(self.args.camera or self.cfg["camera_index"]), cv2.CAP_V4L2)
         # Negotiate a real capture mode BEFORE sizing: forcing the wrong
         # fourcc/size pair yields garbled green frames (e.g. YUYV requested
         # at a size the camera only supports in MJPG).
@@ -313,12 +313,11 @@ class CameraCapture(threading.Thread):
     def intact(frame):
         """True unless the frame shows the truncation signature: a large
         perfectly flat band (sensor noise keeps real rows slightly varied)."""
-        if frame is None or frame.std() < 2.0:
-            return False  # fully flat = truncated/lens-blocked filler
-        h = frame.shape[0]
-        row_std = frame.reshape(h, -1).std(axis=1)
-        flat = int((row_std < 1.0).sum())
-        return flat < max(4, int(0.08 * h))
+        if frame is None or frame.ndim != 3 or frame.std() < 2.0:
+            return False
+        same = (frame[:, 1:] == frame[:, :-1]).all(axis=2).mean(axis=1)  # per baris
+        bad_rows = int((same > 0.9).sum())
+        return bad_rows < max(4, int(0.05 * frame.shape[0]))
 
     def latest(self):
         with self.lock:

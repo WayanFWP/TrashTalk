@@ -1,16 +1,38 @@
 # TrashTalk vision service configuration (Phase 2).
 # Loaded by python/vision_service.py; CLI flags override these values.
 # Calibrate HSV/ROI for the chosen demo object (see PRD §9, P2-R12).
+// {
+//   "camera_index": 0,
+//   "camera_fourcc": "MJPG",    // force a mode the camera actually supports
+//   "camera_fps": 15,            // 0 = camera default; e.g. 15 caps USB bandwidth
+//   "clip_path": "",            // recorded clip instead of camera ("" = camera)
+//   "frame_width": 640,
+//   "frame_height": 480,
+//   "process_width": 320,         // 0 = same as capture; e.g. 320 for faster Pi
+//   "process_height": 240,        // processing (min_contour_area scales along)
+//   "target_fps": 60,           // prototype goal, not a hard guarantee
+//   "roi_y_start_ratio": 0.50,  // lower half of the frame = floor area
+//   "hsv_lower": [25, 90, 90],  // demo target: bright orange/yellow wrapper
+//   "hsv_upper": [45, 255, 255],
+//   "min_contour_area": 800,    // tuned against resolution + demo distance
+//   "morph_kernel": 3,          // 0 disables morphology
+//   "detect_frames": 3,         // consecutive positives -> object_present=1
+//   "clear_frames": 5,          // consecutive negatives -> object_present=0
+//   "show_preview": true,       // desktop window (disable on headless Pi)
+//   "preview_http": true,       // MJPEG browser preview
+//   "preview_http_port": 8081,  // keep distinct from the 1.5A web server port
+//   "emit_console": false       // throwaway bridge: print `object 0/1`
+// }
 {
   "camera_index": 0,
   "camera_fourcc": "MJPG",    // force a mode the camera actually supports
-  "camera_fps": 0,            // 0 = camera default; e.g. 15 caps USB bandwidth
+  "camera_fps": 15,            // 0 = camera default; e.g. 15 caps USB bandwidth
   "clip_path": "",            // recorded clip instead of camera ("" = camera)
   "frame_width": 640,
   "frame_height": 480,
-  "process_width": 0,         // 0 = same as capture; e.g. 320 for faster Pi
-  "process_height": 0,        // processing (min_contour_area scales along)
-  "target_fps": 10,           // prototype goal, not a hard guarantee
+  "process_width": 320,         // 0 = same as capture; e.g. 320 for faster Pi
+  "process_height": 240,        // processing (min_contour_area scales along)
+  "target_fps": 60,           // prototype goal, not a hard guarantee
   "roi_y_start_ratio": 0.50,  // lower half of the frame = floor area
   "hsv_lower": [25, 90, 90],  // demo target: bright orange/yellow wrapper
   "hsv_upper": [45, 255, 255],
