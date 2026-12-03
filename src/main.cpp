@@ -1,4 +1,4 @@
-// Phase 1 (+1.5A) + Phase 3 entry point.
+// Phase 1 (+1.5A) + Phase 3 + Phase 5 entry point.
 //   trashtalk                 Phase 1 console simulation (stdin event lines)
 //   trashtalk --web [port]    web remote on the local network (default 8080);
 //                             the console remains a test adapter for scenario
@@ -9,8 +9,11 @@
 //                             audio clip requests (Milestone B). Console
 //                             object/tts_* commands stay available as a
 //                             manual testing adapter.
+//   trashtalk --serial DEV    Phase 5: drive the ESP32 over USB serial instead
+//                             of mock hardware (e.g. --serial /dev/ttyUSB0).
 // Nonblocking Linux loop: select() + ~50 ms update tick, so timers (cooldown,
-// TTS timeout, web watchdog leases) keep running while the operator is idle.
+// TTS timeout, web watchdog leases, serial keepalive) keep running while the
+// operator is idle.
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -24,6 +27,7 @@
 
 #include "controller_session.hpp"
 #include "robot_controller.hpp"
+#include "serial_hardware.hpp"
 #include "shared_memory.hpp"
 #include "web_server.hpp"
 
@@ -43,6 +47,19 @@ void PostMotion(RobotController& robot, MotionCommand m) {
     e.type = trashtalk::EventType::kManualMotion;
     e.motion = m;
     robot.Post(e);
+}
+
+bool ParseUint32(const std::string& s, std::uint32_t& out) {
+    if (s.empty()) return false;
+    try {
+        std::size_t idx = 0;
+        const unsigned long v = std::stoul(s, &idx, 10);
+        if (idx != s.size()) return false;
+        out = static_cast<std::uint32_t>(v);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 bool IsConsoleDriveCommand(const std::string& cmd) {
@@ -86,8 +103,12 @@ bool HandleLine(RobotController& robot, const std::string& line,
                                    : trashtalk::EventType::kTtsError;
         // Bare command simulates the current request completing;
         // an explicit id (e.g. `tts_done 7`) can simulate a stale one.
-        e.request_id = id.empty() ? robot.active_request_id()
-                                  : static_cast<std::uint32_t>(std::stoul(id));
+        if (id.empty()) {
+            e.request_id = robot.active_request_id();
+        } else if (!ParseUint32(id, e.request_id)) {
+            std::cout << "[WARN] invalid request id: " << id << std::endl;
+            return true;
+        }
     } else if (cmd == "forward") {
         PostMotion(robot, MotionCommand::kForward);
         return true;
@@ -114,21 +135,31 @@ bool HandleLine(RobotController& robot, const std::string& line,
         e.type = trashtalk::EventType::kObstacleDistance;
         e.distance_cm = cm;
     } else if (cmd == "say") {
-        // Manual say: explicit clip over shm, TELEOP only, never consumes the
-        // shuffle bag (PRD Phase 3 §5).
-        std::string id_s;
-        in >> id_s;
+        // Manual say: `say recorded` or `say <clip_id>`, TELEOP only (Phase 4 §8).
+        std::string arg;
+        in >> arg;
         if (!bridge) {
             std::cout << "[WARN] say needs --shm (audio over shared memory)"
                       << std::endl;
             return true;
         }
-        if (id_s.empty()) {
-            std::cout << "[WARN] usage: say <clip_id>" << std::endl;
+        if (arg.empty()) {
+            std::cout << "[WARN] usage: say <clip_id>|recorded" << std::endl;
             return true;
         }
         std::string err;
-        if (!bridge->Say(static_cast<std::uint32_t>(std::stoul(id_s)), err)) {
+        bool ok = false;
+        if (arg == "recorded") {
+            ok = bridge->SayRecorded(err);
+        } else {
+            std::uint32_t clip_id = 0;
+            if (!ParseUint32(arg, clip_id)) {
+                std::cout << "[WARN] usage: say <clip_id>|recorded" << std::endl;
+                return true;
+            }
+            ok = bridge->Say(clip_id, err);
+        }
+        if (!ok) {
             std::cout << "[WARN] say rejected: " << err << std::endl;
         }
         return true;
@@ -165,14 +196,33 @@ int main(int argc, char** argv) {
     bool web_mode = false;
     bool shm_mode = false;
     int port = 8080;
+    std::string serial_device;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--web") web_mode = true;
         else if (std::string(argv[i]) == "--shm") shm_mode = true;
         else if (i + 1 < argc && std::string(argv[i]) == "--port") port = std::stoi(argv[++i]);
+        else if (i + 1 < argc && std::string(argv[i]) == "--serial")
+            serial_device = argv[++i];
     }
 
-    trashtalk::MockHardware hw;
+    // Phase 1..4 default to mock hardware; --serial swaps in the ESP32 bridge.
+    // The bridge object is declared before the controller so it outlives it.
+    trashtalk::MockHardware mock;
+    std::unique_ptr<trashtalk::Esp32Hardware> esp;
+    if (!serial_device.empty()) {
+        trashtalk::SerialConfig serial_cfg;
+        serial_cfg.device = serial_device;
+        esp = std::make_unique<trashtalk::Esp32Hardware>(serial_cfg);
+    }
+    trashtalk::HardwareIface* hw_impl = esp ? static_cast<trashtalk::HardwareIface*>(esp.get())
+                                            : static_cast<trashtalk::HardwareIface*>(&mock);
+    trashtalk::HardwareIface& hw = *hw_impl;
     RobotController robot(hw);
+    if (esp) {
+        // Link-loss / sonar-invalid events enter the FSM through the same queue
+        // as console and vision inputs.
+        esp->SetEventSink([&robot](const Event& e) { robot.Post(e); });
+    }
 
     std::unique_ptr<trashtalk::ControllerSessions> sessions;
     std::unique_ptr<trashtalk::WebServer> server;
@@ -231,7 +281,9 @@ int main(int argc, char** argv) {
 
     // One tick: with shm the bridge wraps robot.Update() (vision events in,
     // robot outputs out in the same pass); without shm it is the Phase 1 loop.
+    // Hardware Tick() first: serial telemetry/keepalive and link-loss events.
     const auto tick = [&] {
+        hw.Tick();
         if (bridge) bridge->Tick();
         else robot.Update();
     };

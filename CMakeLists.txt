@@ -5,14 +5,27 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 
+find_package(Threads REQUIRED)
+
 add_executable(trashtalk
     src/main.cpp
     src/robot_controller.cpp
     src/mock_hardware.cpp
+    src/serial_hardware.cpp
+    src/web_server.cpp
+    src/controller_session.cpp
+    src/shared_memory.cpp
 )
+target_include_directories(trashtalk PRIVATE include)
+target_link_libraries(trashtalk PRIVATE Threads::Threads)
 
 add_executable(fsm_tests
     tests/fsm_tests.cpp
     src/robot_controller.cpp
     src/mock_hardware.cpp
+    src/serial_hardware.cpp
+    src/controller_session.cpp
+    src/shared_memory.cpp
 )
+target_include_directories(fsm_tests PRIVATE include)
+target_link_libraries(fsm_tests PRIVATE Threads::Threads)
