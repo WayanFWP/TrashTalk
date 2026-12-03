@@ -10,6 +10,10 @@ both sides together through `/dev/shm/trashtalk_v1`: the vision flag
 (Milestone A) and audio clip playback via `python/audio_service.py`
 (Milestone B).
 
+Phase 4 (lid animation, no face) and the Phase 5 ESP32 hardware bridge are
+specified but not implemented in this C++ binary yet. The working ESP32
+firmware lives in `TrashTalk_esp32/`; see [Hardware](#hardware-phase-5-esp32).
+
 ## Build
 
 Requires g++ (C++17) and, for the Python services, the project venv at
@@ -49,7 +53,9 @@ printf '%s\n' 'object 1' 'tts_done' status quit | ./build/trashtalk
 `IDLE` (patrol/avoidance) ↔ `TELEOP` (manual, priority over autonomy),
 `IDLE → MOCKING → COOLDOWN → IDLE`. Mock speech has configurable 12 s timeout,
 cooldown is 5 s (steady clock), object trigger is latched and re-arms after a
-confirmed absence. Simulated ultrasonic threshold: 15 cm.
+confirmed absence. Simulated ultrasonic threshold: **25 cm** (20 cm minimum),
+with patrol resuming only above **35 cm**. The avoidance turn is timer-driven,
+not re-issued every update tick.
 
 ## Web remote (Phase 1.5A)
 
@@ -131,6 +137,36 @@ single-writer fields per `include/shared_contract.hpp` / `python/ipc.py`):
 - Backends: `aplay` (default; WAV via ALSA) or `mock` (sleeps
   `duration_ms` — speaker-free tests/CI). `--backend auto` falls back to
   mock when `aplay` is not installed.
+- The demo speaker is a **USB speaker connected to the Raspberry Pi**. The
+  audio service currently calls `aplay -q <file>` without an explicit device;
+  a configurable `--device`/ALSA setting is specified in the Phase 3 PRD and
+  still needs implementation so audio does not go to HDMI or the headphone
+  jack. A USB speaker plus the ESP32 may need a powered hub to avoid brownout.
 - Live interface view: `python3 tools/node_graph.py` → http://localhost:8082/
   (rqt_graph-style page: the three nodes with heartbeat-based liveness colors,
   arrows labeled with the live field values; read-only spectator).
+
+## Hardware (Phase 5, ESP32)
+
+The real robot uses the firmware in `TrashTalk_esp32/` (separate repository, not
+built by this CMake/g++ project):
+
+- ESP32 + L298N differential drive: `ENA=13, IN1=12, IN2=14, IN3=26, IN4=25,
+  ENB=33`. Motor speed is −255…255; `0` means **coast**, not brake, and the
+  firmware stops the motors after a 500 ms command timeout.
+- One lid servo on GPIO32 (50 Hz, 500–2400 µs). The firmware starts at 90°;
+  the Pi bridge must command the calibrated CLOSED angle once the link is up.
+  The servo has no position feedback and no firmware failsafe.
+- HC-SR04 mounted at the **centre of the front face**, plus an MPU6050 IMU.
+- Pi ↔ ESP32 link: USB serial at 115200 baud using the binary `AA 55` frame,
+  CRC16-CCITT, and ~20 Hz telemetry (distance, yaw, motor/servo state).
+
+Robot envelope: **40 cm long × 20 cm wide × 22 cm high**. Use a **25 cm**
+default obstacle threshold (20 cm minimum) and resume patrol above **35 cm**.
+The single front sonar cannot see the sides or rear; the demo area must stay
+controlled.
+
+The Pi-side `Esp32Hardware`/`--serial` bridge is **not implemented yet**. Until
+then the C++ controller runs with `MockHardware`; do not run `robot_teleop.c`
+and the C++ bridge on the same serial port. Speaker: USB speaker plugged into
+the Raspberry Pi (not the ESP32).
