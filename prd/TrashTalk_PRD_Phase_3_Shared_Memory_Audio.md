@@ -40,7 +40,7 @@ Milestone A adds the shm **sink** to the Phase 2 detector (detection logic untou
  └──────────────────┘  └──────────────────────────┘
 ```
 
-C++ is the sole owner of FSM state. Python never writes `robot_state`, `controller_connected`, `lid_mode` or `face_mode`. C++ never writes `object_present`, `vision_heartbeat` or `audio_status`. Each field has one logical owner, and **all reads and writes are protected by the same short-lived process lock**.
+C++ is the sole owner of FSM state. Python never writes `robot_state`, `controller_connected` or `lid_mode`. The legacy `face_mode` field is reserved and always `0`. C++ never writes `object_present`, `vision_heartbeat` or `audio_status`. Each field has one logical owner, and **all reads and writes are protected by the same short-lived process lock**.
 
 ## 4. Chosen minimal IPC implementation
 
@@ -74,8 +74,8 @@ Changes from the originally drafted contract: `tts_*` fields are renamed `audio_
 | 32 | `audio_completed_id : uint32` | Audio Python | ID of latest finished/failed/canceled request |
 | 36 | `audio_status : uint32` | Audio Python | `0 idle`, `1 playing`, `2 done`, `3 error`, `4 canceled` |
 | 40 | `audio_cancel_id : uint32` | C++ | Set to the active request ID to cancel it |
-| 44 | `face_mode : uint32` | C++ | `0 neutral`, `1 angry`, `2 talking` |
-| 48 | `lid_mode : uint32` | C++ | `0 closed`, `1 open` (mock until Phase 5) |
+| 44 | `reserved_face : uint32` | C++ init | `0`; legacy `face_mode` is reserved because the face output is removed |
+| 48 | `lid_mode : uint32` | C++ | `0 closed`, `1 open`; mock through Phase 4, ESP32 servo in Phase 5 |
 | 52 | `reserved_0 : uint32` | C++ init | `0` (former `speech_text_length`) |
 | 56 | **`clip_id : uint32`** | C++ | Which clip to play, from `config/clips.csv` |
 | 60 | `reserved_1 : uint32` | C++ init | `0` |
@@ -147,6 +147,8 @@ Recordings are made once (phone/voice recorder produces mp3/mp4/m4a); the script
 ### Backend
 
 - **Default:** `aplay` (ALSA) playing WAV files — lowest latency on the Pi.
+- **Output device:** the demo uses a **USB speaker connected to the Raspberry Pi**. The ALSA device is configuration (`--device` or an equivalent setting), so playback does not silently go to HDMI or the headphone jack. The speaker model is TBD.
+- **Power:** a USB speaker plus the ESP32 may exceed the Pi's USB power budget; use a powered hub or a separate supply if brownout appears.
 - **Conversion:** `tools/convert_audio.py` converts recorded mp3/mp4/m4a from `assets/recordings/` to WAV in `assets/clips/` and updates `config/clips.csv` (see above); the service only plays WAV at runtime.
 - **Mock backend:** sleeps `duration_ms` — for speaker-free tests and CI.
 - Backend selection is configuration; the C++ FSM and contract do not change between backends.
@@ -169,6 +171,7 @@ Recordings are made once (phone/voice recorder produces mp3/mp4/m4a); the script
 | P3-R12 | The shuffle-bag invariants (no repeat before exhaustion, cancel-returns, error-consumes, explicit-ID-free) hold under a seeded RNG in unit tests. |
 | P3-R13 | Python refuses to start on a missing clip file or a manifest mismatch. |
 | P3-R14 | `tools/convert_audio.py` converts mp3/mp4/m4a recordings to 16-bit PCM mono 44.1 kHz WAV in `assets/clips/` and updates `config/clips.csv` (via `ffprobe`); it must fail cleanly with no partial manifest update when `ffmpeg` is missing or a file is unreadable. |
+| P3-R15 | The audio output device is configurable; the default demo route is the USB speaker on the Pi, not HDMI or the headphone jack. |
 
 ## 8. Development tasks
 
@@ -200,14 +203,15 @@ Recordings are made once (phone/voice recorder produces mp3/mp4/m4a); the script
 | P3-T12 | Cancel active clip, then let bag run | Canceled clip is playable again before exhaustion; error/timeout consumes its clip |
 | P3-T13 | Run `tools/convert_audio.py` on sample mp3/mp4 files | `assets/clips/` contains 16-bit PCM mono 44.1 kHz WAVs; `config/clips.csv` updated with correct durations; re-running keeps IDs stable |
 | P3-T14 | Run the converter without `ffmpeg`, or on a corrupt file | Clear error, non-zero exit; existing `config/clips.csv` unchanged |
+| P3-T15 | Unplug the USB speaker during playback | `audio_status=ERROR`; C++ cleans up and recovers through the timeout/error path |
 
 ## 10. Definition of done
 
-C++ and Python exchange detection flags and audio playback state successfully using one shared-memory contract. A slow or crashed Python process cannot block `RobotController::update()`. All P3 tests pass before adding the face service.
+C++ and Python exchange detection flags and audio playback state successfully using one shared-memory contract. A slow or crashed Python process cannot block `RobotController::update()`. All P3 tests pass before adding the lid animation phase.
 
 ## 11. Technical guardrails
 
 - This phase is **Linux-specific**. Windows simulation can keep using the Phase 1 console adapter.
-- Shared memory is local IPC; do not use it to communicate with STM32 or a remote phone.
+- Shared memory is local IPC; do not use it to communicate with the ESP32 or a remote phone.
 - `clip_id` must exist in the manifest on both sides; a missing clip is a startup error, not a runtime surprise.
 - Later enhancements (binary queues, message brokers, network controllers) are unnecessary for this toy demonstration.
