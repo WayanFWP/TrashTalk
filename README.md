@@ -1,4 +1,4 @@
-# TrashTalk — Phase 1 (+1.5A web remote) + Phase 2 vision + Phase 3 shm/audio
+# TrashTalk — Phase 1 (+1.5A web remote) + Phase 2 vision + Phase 3 shm/audio + Phase 4 lid + Phase 5 ESP32
 
 Simplified interactive toy robot: detects a demo object (Phase 2), stops and
 "mocks" it with a pre-recorded clip (PRDs in `prd/`). Phase 1 implements
@@ -8,11 +8,11 @@ page, toggle direction buttons + explicit CONNECT/DISCONNECT). Phase 2 adds
 the standalone OpenCV detector (`python/vision_service.py`). Phase 3 wires
 both sides together through `/dev/shm/trashtalk_v1`: the vision flag
 (Milestone A) and audio clip playback via `python/audio_service.py`
-(Milestone B).
+(Milestone B). Phase 4 adds the lid-only expression (no face). Phase 5 adds
+the `Esp32Hardware` serial bridge selected with `--serial`.
 
-Phase 4 (lid animation, no face) and the Phase 5 ESP32 hardware bridge are
-specified but not implemented in this C++ binary yet. The working ESP32
-firmware lives in `TrashTalk_esp32/`; see [Hardware](#hardware-phase-5-esp32).
+The working ESP32 firmware lives in `TrashTalk_esp32/`; see
+[Hardware](#hardware-phase-5-esp32).
 
 ## Build
 
@@ -22,9 +22,11 @@ Requires g++ (C++17) and, for the Python services, the project venv at
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/trashtalk \
     src/main.cpp src/robot_controller.cpp src/mock_hardware.cpp \
-    src/web_server.cpp src/controller_session.cpp src/shared_memory.cpp
+    src/serial_hardware.cpp src/web_server.cpp src/controller_session.cpp \
+    src/shared_memory.cpp
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
-    tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp
+    tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp \
+    src/serial_hardware.cpp src/controller_session.cpp src/shared_memory.cpp
 ```
 
 ## Run
@@ -33,14 +35,16 @@ g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
 ./build/trashtalk                   # Phase 1 interactive console (stdin events)
 ./build/trashtalk --web --port 8080 # Phase 1.5A web remote + FSM (same robot)
 ./build/trashtalk --shm             # Phase 3 integration over shared memory
-./build/fsm_tests                   # P1-T01..T10 + P3 shuffle-bag/timeout tests
+./build/trashtalk --shm --serial /dev/ttyUSB0  # real ESP32 + vision + audio
+./build/fsm_tests                   # P1/P4 FSM + P3 shuffle-bag/timeout tests
 ```
 
 Commands: `connect` `disconnect` `forward/back/left/right/stop` `object 1|0`
-`distance <cm>` `tts_done [<id>]` `tts_error [<id>]` `say <clip_id>` `status`
-`quit`. A bare `tts_done` completes the active request; `tts_done 7` simulates
-a stale one. `say` is the Phase 3 manual audio request (TELEOP only, does not
-consume the shuffle bag).
+`distance <cm>` `tts_done [<id>]` `tts_error [<id>]` `say <clip_id>|recorded`
+`status` `quit`. A bare `tts_done` completes the active request; `tts_done 7`
+simulates a stale one. `say` is the manual audio request (TELEOP only):
+`say <clip_id>` leaves the shuffle bag untouched, while `say recorded` draws
+from the bag (returned if canceled).
 
 Scripted demo:
 
@@ -56,6 +60,21 @@ cooldown is 5 s (steady clock), object trigger is latched and re-arms after a
 confirmed absence. Simulated ultrasonic threshold: **25 cm** (20 cm minimum),
 with patrol resuming only above **35 cm**. The avoidance turn is timer-driven,
 not re-issued every update tick.
+
+## Lid (Phase 4)
+
+The face/LCD output is removed; the lid is the only expressive output.
+
+- One servo on ESP32 GPIO32, driven through the `LidMode` hardware interface.
+  The C++ FSM opens the lid when `MOCKING` starts and toggles CLOSED/OPEN every
+  300 ms **only after** the audio worker reports `PLAYING` for the active
+  request. Every exit (done/error/cancel/timeout/takeover) explicitly sends
+  CLOSED.
+- `lid_mode` in shm is `0` CLOSED / `1` OPEN. Offset 44 (the legacy `face_mode`)
+  stays reserved and is always 0; the block version remains 1.
+- Calibrate `SerialConfig::lid_closed_deg` (default 20), `lid_open_deg`
+  (default 90) and the safe range (0–120) on the real lid. The firmware boot
+  angle of 90° is corrected by the bridge on every link-up.
 
 ## Web remote (Phase 1.5A)
 
@@ -136,12 +155,12 @@ single-writer fields per `include/shared_contract.hpp` / `python/ipc.py`):
   sine-beep placeholders until real recordings replace them.
 - Backends: `aplay` (default; WAV via ALSA) or `mock` (sleeps
   `duration_ms` — speaker-free tests/CI). `--backend auto` falls back to
-  mock when `aplay` is not installed.
-- The demo speaker is a **USB speaker connected to the Raspberry Pi**. The
-  audio service currently calls `aplay -q <file>` without an explicit device;
-  a configurable `--device`/ALSA setting is specified in the Phase 3 PRD and
-  still needs implementation so audio does not go to HDMI or the headphone
-  jack. A USB speaker plus the ESP32 may need a powered hub to avoid brownout.
+  mock when `aplay` is not installed. Use `--device plughw:1,0` (or the card
+  from `aplay -l`) to target a specific ALSA output.
+- The demo speaker is a **USB speaker connected to the Raspberry Pi**. Without
+  `--device`, `aplay` uses the system default and may pick HDMI or the
+  headphone jack. A USB speaker plus the ESP32 may need a powered hub to avoid
+  brownout.
 - Live interface view: `python3 tools/node_graph.py` → http://localhost:8082/
   (rqt_graph-style page: the three nodes with heartbeat-based liveness colors,
   arrows labeled with the live field values; read-only spectator).
@@ -166,7 +185,7 @@ default obstacle threshold (20 cm minimum) and resume patrol above **35 cm**.
 The single front sonar cannot see the sides or rear; the demo area must stay
 controlled.
 
-The Pi-side `Esp32Hardware`/`--serial` bridge is **not implemented yet**. Until
-then the C++ controller runs with `MockHardware`; do not run `robot_teleop.c`
-and the C++ bridge on the same serial port. Speaker: USB speaker plugged into
-the Raspberry Pi (not the ESP32).
+The Pi-side `Esp32Hardware` bridge is selected with `--serial <dev>`
+(`MockHardware` remains the default when `--serial` is omitted). Do not run
+`robot_teleop.c` and the C++ bridge on the same serial port. Speaker: USB
+speaker plugged into the Raspberry Pi (not the ESP32).
