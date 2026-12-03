@@ -14,6 +14,7 @@ enum class EventType : std::uint8_t {
     kObjectAbsent,
     kTtsDone,
     kTtsError,
+    kAudioPlaying,      // audio worker confirmed playback started
 };
 
 enum class MotionCommand : std::uint8_t {
