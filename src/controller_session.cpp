@@ -58,8 +58,10 @@ bool ControllerSessions::Control(const std::string& session_id, std::uint64_t se
     }
     // Accepted input refreshes the session lease (PRD watchdog semantics).
     last_seq_ = seq;
-    last_seen_ = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    last_seen_ = now;
     moving_ = !is_stop;
+    if (moving_) last_motion_ = now;
     return true;
 }
 
