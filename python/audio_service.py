@@ -17,11 +17,14 @@ Producer/consumer rules (PRD Phase 3 §5):
 
 Backends: `aplay` (ALSA WAV, default for the Pi) or `mock` (sleeps
 duration_ms — speaker-free tests and CI). The service only plays WAV.
+Use `--device` to target the USB speaker's ALSA device instead of the
+system default (e.g. `--device plughw:1,0`).
 
 Examples:
   python3 python/audio_service.py                     # aplay (or mock fallback)
   python3 python/audio_service.py --backend mock      # deterministic, no audio
   python3 python/audio_service.py --backend aplay --clip-dir assets/clips
+  python3 python/audio_service.py --device plughw:1,0 # USB speaker on the Pi
 """
 
 import argparse
@@ -95,13 +98,15 @@ class Playback(threading.Thread):
     """One request: run the backend, then publish completed_id + status in a
     single transaction. Cancel is a cooperative event."""
 
-    def __init__(self, request_id, clip_id, duration_ms, path, backend, shm, session):
+    def __init__(self, request_id, clip_id, duration_ms, path, backend, device,
+                 shm, session):
         super().__init__(daemon=True)
         self.request_id = request_id
         self.clip_id = clip_id
         self.duration_ms = duration_ms
         self.path = path
         self.backend = backend
+        self.device = device
         self.shm = shm
         self.session = session
         self.cancel = threading.Event()
@@ -127,7 +132,11 @@ class Playback(threading.Thread):
             self._finish(4 if self.cancel.is_set() else 2)  # canceled / done
             return
         try:
-            proc = subprocess.Popen(["aplay", "-q", self.path],
+            cmd = ["aplay", "-q"]
+            if self.device:
+                cmd += ["-D", self.device]
+            cmd.append(self.path)
+            proc = subprocess.Popen(cmd,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
         except OSError as e:
@@ -162,6 +171,8 @@ def main():
     ap.add_argument("--manifest", default=DEFAULT_MANIFEST)
     ap.add_argument("--clip-dir", default=DEFAULT_CLIP_DIR)
     ap.add_argument("--backend", choices=["auto", "aplay", "mock"], default="auto")
+    ap.add_argument("--device", default=None,
+                    help="ALSA device for aplay (e.g. plughw:1,0); default system output")
     ap.add_argument("--poll-ms", type=int, default=25,
                     help="shm polling cadence, 20-50 ms (P3-R02)")
     args = ap.parse_args()
@@ -174,7 +185,8 @@ def main():
              ("" if backend == "aplay" else " (aplay not installed)"))
     if backend == "aplay":
         check_clip_files(manifest, args.clip_dir)  # fail fast (P3-R13)
-    alog(f"manifest: {len(manifest)} clip(s), backend={backend}")
+    alog(f"manifest: {len(manifest)} clip(s), backend={backend}" +
+         (f", device={args.device}" if args.device else ""))
     for cid, (fname, dur) in sorted(manifest.items()):
         alog(f"  clip {cid}: {fname} ({dur} ms)")
 
@@ -230,7 +242,7 @@ def main():
                      f"({fname}, {dur} ms)")
                 shm.write_fields({OFF_AUDIO_STATUS: 1})
                 thread = Playback(request_id, clip_id, dur, path, backend,
-                                  shm, session)
+                                  args.device, shm, session)
                 thread.start()
                 active = (request_id, thread)
 
