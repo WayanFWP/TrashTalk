@@ -29,7 +29,7 @@ from ipc import (OFF_AUDIO_CANCEL_ID, OFF_AUDIO_COMPLETED_ID, OFF_AUDIO_REQUEST_
                  OFF_AUDIO_STATUS, OFF_CLIP_ID, OFF_CPP_HEARTBEAT,
                  OFF_OBJECT_PRESENT, OFF_VISION_HEARTBEAT, ShmClient, ShmError)
 
-BIN = os.path.join(ROOT, "build", "trashtalk")
+BIN = os.environ.get("TRASHTALK_BIN", os.path.join(ROOT, "build", "trashtalk"))
 
 failures = []
 

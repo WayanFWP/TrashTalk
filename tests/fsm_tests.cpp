@@ -1,14 +1,26 @@
-// Phase 1 acceptance tests (P1-T01..P1-T10) from the PRD.
-// A injectable fake clock fast-forwards cooldown and timeouts; no real waiting.
-#include <cassert>
+// Phase 1/1.5/3/4/5 unit & FSM acceptance tests.
+// An injectable fake clock fast-forwards cooldown and timeouts; no long sleeps.
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cassert>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <optional>
 #include <random>
+#include <string>
+#include <thread>
 #include <vector>
 
+#include "controller_session.hpp"
+#include "esp32_protocol.hpp"
 #include "robot_controller.hpp"
+#include "serial_hardware.hpp"
+#include "shared_memory.hpp"
 #include "shuffle_bag.hpp"
 
 namespace {
@@ -56,6 +68,12 @@ Event Distance(int cm) {
     e.distance_cm = cm;
     return e;
 }
+Event Playing(std::uint32_t id) {
+    Event e;
+    e.type = EventType::kAudioPlaying;
+    e.request_id = id;
+    return e;
+}
 
 void Tick(RobotController& r) {
     r.Update();
@@ -72,6 +90,29 @@ struct Rig {
     FakeClock clock;
     RobotController robot;
     Rig() : robot(hw, ControllerConfig{}, [this] { return clock.t; }) {}
+};
+
+// Counts every SetMotion call (MockHardware suppresses repeats), so a test can
+// prove the FSM issues one timed TURN instead of a TURN stream per tick.
+struct CountingHardware : HardwareIface {
+    MotionCommand motion{MotionCommand::kStop};
+    LidMode lid{LidMode::kClosed};
+    int turn_writes{0};
+
+    void SetMotion(MotionCommand m) override {
+        if (m == MotionCommand::kTurn) ++turn_writes;
+        motion = m;
+    }
+    void SetLid(LidMode l) override { lid = l; }
+    MotionCommand last_motion() const override { return motion; }
+    LidMode last_lid() const override { return lid; }
+};
+
+struct CountRig {
+    CountingHardware hw;
+    FakeClock clock;
+    RobotController robot;
+    CountRig() : robot(hw, ControllerConfig{}, [this] { return clock.t; }) {}
 };
 
 void T01() {
@@ -131,11 +172,10 @@ void T05() {
     rig.robot.Post(Done(1));
     Tick(rig.robot);
     const bool cooldown = rig.robot.state() == RobotState::kCooldown &&
-                          rig.hw.last_face() == FaceMode::kNeutral &&
                           rig.hw.last_lid() == LidMode::kClosed;
     RunAfterCooldown(rig.robot, rig.clock);
     Check(cooldown && rig.robot.state() == RobotState::kIdle, "P1-T05",
-          "tts_done -> COOLDOWN with neutral face and closed lid; timer restores IDLE");
+          "tts_done -> COOLDOWN with closed lid; timer restores IDLE");
 }
 
 void T06() {
@@ -214,6 +254,125 @@ void T10() {
           "P1-T10", "object 0 then object 1 after cooldown allows one new mock");
 }
 
+void T11() {
+    // Default threshold 25 cm: forward is refused at <=25 and allowed at 26.
+    Rig rig;
+    rig.robot.Post(Connect());
+    Tick(rig.robot);
+    rig.robot.Post(Distance(25));
+    Tick(rig.robot);
+    rig.robot.Post(Motion(MotionCommand::kForward));
+    Tick(rig.robot);
+    const bool blocked_at_threshold =
+        rig.hw.last_motion() == MotionCommand::kStop;
+    rig.robot.Post(Distance(24));
+    Tick(rig.robot);
+    rig.robot.Post(Motion(MotionCommand::kForward));
+    Tick(rig.robot);
+    const bool blocked_below = rig.hw.last_motion() == MotionCommand::kStop;
+    rig.robot.Post(Distance(26));
+    Tick(rig.robot);
+    rig.robot.Post(Motion(MotionCommand::kForward));
+    Tick(rig.robot);
+    const bool allowed_above = rig.hw.last_motion() == MotionCommand::kForward;
+    Check(blocked_at_threshold && blocked_below && allowed_above, "P1-T11",
+          "TELEOP forward refused at <=25 cm and allowed at 26 cm");
+}
+
+void T12() {
+    CountRig rig;
+    rig.robot.Post(Distance(40));
+    Tick(rig.robot);
+    const bool patrol = rig.hw.last_motion() == MotionCommand::kPatrol;
+    rig.robot.Post(Distance(20));
+    Tick(rig.robot);
+    const bool pause = rig.hw.turn_writes == 0 &&
+                       rig.hw.last_motion() == MotionCommand::kStop;
+    rig.clock.advance(c::milliseconds(100));
+    Tick(rig.robot);  // turn attempt 1
+    const bool first_turn = rig.hw.turn_writes == 1 &&
+                            rig.hw.last_motion() == MotionCommand::kTurn;
+    rig.clock.advance(c::milliseconds(300));
+    Tick(rig.robot);  // same timed turn: no re-issue every update
+    const bool no_stream = rig.hw.turn_writes == 1 &&
+                           rig.hw.last_motion() == MotionCommand::kTurn;
+    rig.clock.advance(c::milliseconds(400));
+    Tick(rig.robot);  // 700 ms done -> STOP, still blocked -> pause again
+    const bool turn_done = rig.hw.last_motion() == MotionCommand::kStop;
+    for (int attempt = 2; attempt <= 3; ++attempt) {
+        rig.clock.advance(c::milliseconds(100));
+        Tick(rig.robot);
+        rig.clock.advance(c::milliseconds(700));
+        Tick(rig.robot);
+    }
+    const bool capped = rig.hw.turn_writes == 3 &&
+                        rig.hw.last_motion() == MotionCommand::kStop;
+    rig.clock.advance(c::seconds(10));
+    Tick(rig.robot);
+    const bool waits = rig.hw.turn_writes == 3 &&
+                       rig.hw.last_motion() == MotionCommand::kStop;
+    rig.robot.Post(Distance(30));  // hysteresis band: still not clear
+    Tick(rig.robot);
+    const bool band_stops = rig.hw.last_motion() == MotionCommand::kStop;
+    rig.robot.Post(Distance(36));
+    Tick(rig.robot);
+    const bool resumes = rig.hw.last_motion() == MotionCommand::kPatrol;
+    Check(patrol && pause && first_turn && no_stream && turn_done && capped &&
+              waits && band_stops && resumes,
+          "P1-T12",
+          "one timed turn (no stream), max 3 attempts, patrol only above 35 cm");
+}
+
+// ---- Phase 4: lid animation driven by the FSM clock ----
+
+void LID01() {
+    Rig rig;
+    const bool boot_closed = rig.hw.last_lid() == LidMode::kClosed;
+    rig.robot.Post(Present());
+    Tick(rig.robot);  // MOCKING, request 1
+    const bool open_on_mock = rig.hw.last_lid() == LidMode::kOpen;
+    rig.clock.advance(c::seconds(2));  // no PLAYING yet: lid must stay still
+    Tick(rig.robot);
+    const bool still_open = rig.hw.last_lid() == LidMode::kOpen;
+    rig.robot.Post(Playing(99));  // stale request id
+    Tick(rig.robot);
+    rig.clock.advance(c::milliseconds(300));
+    Tick(rig.robot);
+    const bool stale_ignored = rig.hw.last_lid() == LidMode::kOpen;
+    rig.robot.Post(Playing(1));
+    Tick(rig.robot);
+    rig.clock.advance(c::milliseconds(300));
+    Tick(rig.robot);
+    const bool toggled_closed = rig.hw.last_lid() == LidMode::kClosed;
+    rig.clock.advance(c::milliseconds(300));
+    Tick(rig.robot);
+    const bool toggled_open = rig.hw.last_lid() == LidMode::kOpen;
+    Check(boot_closed && open_on_mock && still_open && stale_ignored &&
+              toggled_closed && toggled_open,
+          "P4-T02",
+          "lid opens on MOCKING, toggles only while PLAYING (300 ms)");
+}
+
+void LID02() {
+    Rig rig;
+    rig.robot.Post(Present());
+    Tick(rig.robot);
+    rig.robot.Post(Playing(1));
+    Tick(rig.robot);
+    rig.clock.advance(c::milliseconds(300));
+    Tick(rig.robot);
+    const bool speaking = rig.hw.last_lid() == LidMode::kClosed;
+    rig.robot.Post(Connect());  // takeover while the lid animates
+    Tick(rig.robot);
+    const bool takeover_closed = rig.robot.state() == RobotState::kTeleop &&
+                                 rig.hw.last_lid() == LidMode::kClosed;
+    rig.robot.Post(Done(1));  // stale completion must not reopen the lid
+    Tick(rig.robot);
+    const bool stale_after = rig.hw.last_lid() == LidMode::kClosed;
+    Check(speaking && takeover_closed && stale_after, "P4-T15",
+          "takeover closes the lid and stale completion cannot reopen it");
+}
+
 // ---- Phase 3: shuffle bag invariants (P3-T11/T12) + per-clip timeout ----
 
 void SHUF01() {
@@ -281,6 +440,237 @@ void HOOK01() {
           "P3-T13", "hook-defined per-clip timeout fires instead of the 12 s default");
 }
 
+void OBS_MOCK01() {
+    // P4-T13: obstacle during MOCKING keeps motor STOP (no avoidance turn/patrol).
+    CountRig rig;
+    rig.robot.Post(Distance(50));
+    Tick(rig.robot);
+    rig.robot.Post(Present());
+    Tick(rig.robot);
+    const bool stopped_on_mock = rig.robot.state() == RobotState::kMocking &&
+                                 rig.hw.last_motion() == MotionCommand::kStop;
+    rig.robot.Post(Distance(15));
+    Tick(rig.robot);
+    rig.clock.advance(c::milliseconds(200));
+    Tick(rig.robot);
+    const bool no_turn_while_mocking = rig.hw.turn_writes == 0 &&
+                                       rig.hw.last_motion() == MotionCommand::kStop;
+    rig.robot.Post(Done(1));
+    Tick(rig.robot);
+    rig.robot.Post(Distance(50));
+    Tick(rig.robot);
+    const bool stopped_in_cooldown = rig.robot.state() == RobotState::kCooldown &&
+                                     rig.hw.last_motion() == MotionCommand::kStop;
+    Check(stopped_on_mock && no_turn_while_mocking && stopped_in_cooldown,
+          "P4-T13", "obstacle during MOCKING/COOLDOWN never triggers patrol or turn");
+}
+
+void LID_RANGE01() {
+    // P4-T14: lid angles are clamped to the calibrated safe range.
+    SerialConfig cfg;
+    cfg.lid_safe_min_deg = 25;
+    cfg.lid_safe_max_deg = 75;
+    cfg.lid_closed_deg = 10;  // below min -> 25
+    cfg.lid_open_deg = 120;   // above max -> 75
+    const bool ok = ClampLidAngle(cfg.lid_closed_deg, cfg) == 25 &&
+                    ClampLidAngle(cfg.lid_open_deg, cfg) == 75 &&
+                    ClampLidAngle(50, cfg) == 50 &&
+                    ClampLidAngle(-20, cfg) == 25 &&
+                    ClampLidAngle(200, cfg) == 75;
+    Check(ok, "P4-T14", "lid commands stay clamped within calibrated safe range");
+}
+
+void PROTO01() {
+    // Phase 5 binary protocol: frame build/parse round-trip, noise resync, CRC.
+    std::uint8_t buf[esp32::kFrameOverhead + esp32::kMaxPayload]{};
+    esp32::FrameParser parser;
+
+    esp32::TelemetryPayload tlm{};
+    tlm.t_ms = 12345;
+    tlm.yaw = -42.5f;
+    tlm.dist_cm = 27.25f;
+    tlm.motor_l = 150;
+    tlm.motor_r = -110;
+    tlm.servo_deg = 20;
+    tlm.flags = esp32::kFlagImuOk;
+
+    const std::size_t n_tlm = esp32::BuildFrame(buf, esp32::kTelemetry, 7, &tlm,
+                                                sizeof(tlm));
+    // Prepend boot text and repeated 0xAA sync bytes before the real frame.
+    const std::uint8_t prefix[] = {'#', ' ', 'o', 'k', '\n', 0xAA, 0xAA};
+    for (std::uint8_t b : prefix) parser.Feed(b);
+    bool got_tlm = false;
+    for (std::size_t i = 0; i < n_tlm; ++i) {
+        if (parser.Feed(buf[i])) got_tlm = true;
+    }
+    esp32::TelemetryPayload decoded{};
+    if (got_tlm && parser.len() == sizeof(decoded)) {
+        std::memcpy(&decoded, parser.payload(), sizeof(decoded));
+    }
+    const bool tlm_ok = got_tlm && parser.type() == esp32::kTelemetry &&
+                        parser.seq() == 7 && decoded.t_ms == 12345 &&
+                        decoded.dist_cm == 27.25f && decoded.motor_l == 150 &&
+                        decoded.motor_r == -110 && decoded.servo_deg == 20;
+
+    // Zero-length CMD_STOP round-trip + CRC error rejection.
+    const std::size_t n_stop = esp32::BuildFrame(buf, esp32::kCmdStop, 8, nullptr, 0);
+    bool got_stop = false;
+    for (std::size_t i = 0; i < n_stop; ++i) {
+        if (parser.Feed(buf[i])) got_stop = true;
+    }
+    const bool stop_ok = got_stop && parser.type() == esp32::kCmdStop &&
+                         parser.len() == 0 && parser.seq() == 8;
+
+    esp32::CmdServoPayload srv{65};
+    const std::size_t n_srv = esp32::BuildFrame(buf, esp32::kCmdServo, 9, &srv,
+                                                sizeof(srv));
+    buf[n_srv - 1] ^= 0x01;  // corrupt CRC high byte
+    bool got_bad = false;
+    for (std::size_t i = 0; i < n_srv; ++i) {
+        if (parser.Feed(buf[i])) got_bad = true;
+    }
+    const bool crc_rejected = !got_bad && parser.crc_errors() == 1 &&
+                              parser.ok() == 2;
+
+    Check(tlm_ok && stop_ok && crc_rejected, "P5-PROTO",
+          "ESP32 frame round-trip, AA sync recovery, and CRC16 rejection");
+}
+
+void SESS01() {
+    // Phase 1.5: single-driver claim, seq validation, motion & session leases.
+    ControllerSessions sessions("secret-token",
+                                SessionConfig{c::milliseconds(60),
+                                              c::milliseconds(140)});
+    std::string sid1, sid2, err;
+    const bool wrong_tok =
+        sessions.Claim("bad", sid2) == ControllerSessions::ClaimResult::kWrongToken;
+    const bool claimed =
+        sessions.Claim("secret-token", sid1) == ControllerSessions::ClaimResult::kClaimed;
+    const bool busy =
+        sessions.Claim("secret-token", sid2) == ControllerSessions::ClaimResult::kBusy;
+
+    const bool bad_cmd = !sessions.Control(sid1, 1, "FLY", err);
+    const bool fwd1 = sessions.Control(sid1, 1, "FORWARD", err);
+    const bool dup_seq = !sessions.Control(sid1, 1, "FORWARD", err);
+
+    // Wait 40 ms (< 60 ms motion lease) and refresh: lease must stay alive.
+    std::this_thread::sleep_for(c::milliseconds(40));
+    const bool fwd2 = sessions.Control(sid1, 2, "FORWARD", err);
+    std::this_thread::sleep_for(c::milliseconds(40));
+    const auto sig_fresh = sessions.Tick();
+    const bool kept_alive = sig_fresh.empty();
+
+    // Stop refreshing for > 60 ms (while heartbeating) -> motion lease expires.
+    std::this_thread::sleep_for(c::milliseconds(70));
+    const bool hb_ok = sessions.Heartbeat(sid1);
+    const auto sig_motion = sessions.Tick();
+    const bool motion_expired =
+        sig_motion.size() == 1 &&
+        sig_motion[0] == SessionSignal::kMotionLeaseExpired;
+
+    // Stop heartbeats for > 140 ms -> session lease expires.
+    std::this_thread::sleep_for(c::milliseconds(160));
+    const auto sig_sess = sessions.Tick();
+    const bool sess_expired =
+        sig_sess.size() == 1 &&
+        sig_sess[0] == SessionSignal::kSessionExpired && !sessions.HasActive();
+
+    Check(wrong_tok && claimed && busy && bad_cmd && fwd1 && dup_seq &&
+              fwd2 && kept_alive && hb_ok && motion_expired && sess_expired,
+          "P1.5-SESS", "session claim, seq guard, motion lease refresh, and timeouts");
+}
+
+void WriteAudioShm(const std::string& path, std::uint32_t completed_id,
+                   ShmAudioStatus status) {
+    const int fd = ::open(path.c_str(), O_RDWR);
+    if (fd < 0) return;
+    ::flock(fd, LOCK_EX);
+    const std::uint32_t st = static_cast<std::uint32_t>(status);
+    ::pwrite(fd, &completed_id, sizeof(completed_id), shm_off::kAudioCompletedId);
+    ::pwrite(fd, &st, sizeof(st), shm_off::kAudioStatus);
+    ::flock(fd, LOCK_UN);
+    ::close(fd);
+}
+
+void SAY01() {
+    // Phase 4: manual `say <id>` vs `say recorded` + BUSY + PLAYING/DONE + cancel.
+    const std::string shm_path =
+        "/tmp/trashtalk_test_shm_" + std::to_string(::getpid());
+    std::remove(shm_path.c_str());
+
+    std::string err;
+    auto bus = SharedBus::Create(shm_path, err);
+    if (!bus) {
+        Check(false, "P4-SAY", ("SharedBus::Create failed: " + err).c_str());
+        return;
+    }
+
+    MockHardware hw;
+    FakeClock clock;
+    RobotController robot(hw, ControllerConfig{}, [&] { return clock.t; });
+    ClipManifest clips = {
+        {1, {"clip1.wav", 1000}},
+        {2, {"clip2.wav", 1500}},
+        {3, {"clip3.wav", 2000}},
+    };
+    ShuffleBag bag({1, 2, 3}, [](std::size_t n) { return n - 1; });
+    ShmBridge bridge(robot, hw, *bus, bag, clips);
+    bridge.AttachMockStartHook();
+
+    const bool rejected_idle = !bridge.Say(2, err);
+
+    robot.Post(Connect());
+    bridge.Tick();
+    robot.Post(Motion(MotionCommand::kForward));
+    bridge.Tick();
+    const bool moving_fwd = hw.last_motion() == MotionCommand::kForward;
+
+    // P4-T11: explicit say <id> stops motion and leaves the shuffle bag untouched.
+    const bool say_ok = bridge.Say(2, err);
+    bridge.Tick();
+    const bool stopped_on_say = hw.last_motion() == MotionCommand::kStop;
+    const bool bag_untouched = bag.remaining() == 3;
+
+    // P4-T12: overlapping say rejected as BUSY.
+    std::string busy_err;
+    const bool busy_rejected = !bridge.Say(3, busy_err) && busy_err == "BUSY";
+
+    // Playing status animates lid; completion closes lid and unlocks next say.
+    const std::uint32_t req1 = bus->Read().at(shm_off::kAudioRequestId);
+    WriteAudioShm(shm_path, 0, ShmAudioStatus::kPlaying);
+    bridge.Tick();
+    const bool lid_opened_on_play = hw.last_lid() == LidMode::kOpen;
+    WriteAudioShm(shm_path, req1, ShmAudioStatus::kDone);
+    bridge.Tick();
+    const bool lid_closed_on_done = hw.last_lid() == LidMode::kClosed;
+
+    // P4-T10: say recorded draws from the bag; canceling returns it to the bag.
+    const bool rec_ok = bridge.SayRecorded(err);
+    bridge.Tick();
+    const std::uint32_t req2 = bus->Read().at(shm_off::kAudioRequestId);
+    const bool bag_drew_one = bag.remaining() == 2;
+    WriteAudioShm(shm_path, req1, ShmAudioStatus::kPlaying);
+    bridge.Tick();
+    robot.Post(Disconnect());
+    bridge.Tick();
+    const ShmSnapshot after_disc = bus->Read();
+    const bool canceled_on_disc =
+        robot.state() == RobotState::kIdle &&
+        after_disc.at(shm_off::kAudioCancelId) == req2 &&
+        hw.last_lid() == LidMode::kClosed;
+    const bool bag_returned = bag.remaining() == 3;
+
+    bus.reset();
+    std::remove(shm_path.c_str());
+
+    Check(rejected_idle && moving_fwd && say_ok && stopped_on_say &&
+              bag_untouched && busy_rejected && lid_opened_on_play &&
+              lid_closed_on_done && rec_ok && bag_drew_one &&
+              canceled_on_disc && bag_returned,
+          "P4-SAY",
+          "say <id> preserves bag, BUSY guard, lid animation, and say recorded");
+}
+
 }  // namespace
 
 int main() {
@@ -294,9 +684,18 @@ int main() {
     T08();
     T09();
     T10();
+    T11();
+    T12();
+    LID01();
+    LID02();
     SHUF01();
     SHUF02();
     HOOK01();
+    OBS_MOCK01();
+    LID_RANGE01();
+    PROTO01();
+    SESS01();
+    SAY01();
     std::cout << "\n" << g_failures << " failure(s)\n";
     return g_failures == 0 ? 0 : 1;
 }
