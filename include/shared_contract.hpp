@@ -8,7 +8,7 @@
 //
 // Field ownership (P3-R04), one logical writer per field:
 //   C++:    cpp_heartbeat, controller_connected, robot_state,
-//           audio_request_id, audio_cancel_id, face_mode, lid_mode, clip_id
+//           audio_request_id, audio_cancel_id, reserved_face, lid_mode, clip_id
 //   Vision: vision_heartbeat, object_present
 //   Audio:  audio_completed_id, audio_status
 // C++ also initializes magic/version/session_nonce and zeroes the block.
@@ -35,7 +35,7 @@ constexpr std::size_t kAudioRequestId = 28;
 constexpr std::size_t kAudioCompletedId = 32;
 constexpr std::size_t kAudioStatus = 36;
 constexpr std::size_t kAudioCancelId = 40;
-constexpr std::size_t kFaceMode = 44;
+constexpr std::size_t kReservedFace = 44;  // legacy face_mode, always 0
 constexpr std::size_t kLidMode = 48;
 constexpr std::size_t kSessionNonce = 52;  // reserved_0: fresh value per C++ session
 constexpr std::size_t kClipId = 56;
@@ -46,7 +46,6 @@ constexpr std::size_t kReserved1 = 60;
 enum class ShmRobotState : std::uint32_t {
     kIdle = 0, kTeleop = 1, kMocking = 2, kCooldown = 3,
 };
-enum class ShmFace : std::uint32_t { kNeutral = 0, kAngry = 1, kTalking = 2 };
 enum class ShmLid : std::uint32_t { kClosed = 0, kOpen = 1 };
 enum class ShmAudioStatus : std::uint32_t {
     kIdle = 0, kPlaying = 1, kDone = 2, kError = 3, kCanceled = 4,

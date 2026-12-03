@@ -27,11 +27,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 os.pardir, "python"))
 from ipc import (AUDIO_STATUS, OFF_AUDIO_CANCEL_ID, OFF_AUDIO_COMPLETED_ID,
                  OFF_AUDIO_REQUEST_ID, OFF_AUDIO_STATUS, OFF_CLIP_ID,
-                 OFF_CONTROLLER_CONNECTED, OFF_CPP_HEARTBEAT, OFF_FACE_MODE,
-                 OFF_LID_MODE, OFF_OBJECT_PRESENT, OFF_ROBOT_STATE,
-                 OFF_VISION_HEARTBEAT, ROBOT_STATES, ShmClient, ShmError)
+                 OFF_CONTROLLER_CONNECTED, OFF_CPP_HEARTBEAT, OFF_LID_MODE,
+                 OFF_OBJECT_PRESENT, OFF_ROBOT_STATE, OFF_VISION_HEARTBEAT,
+                 ROBOT_STATES, ShmClient, ShmError)
 
-FACE_MODES = {0: "NEUTRAL", 1: "ANGRY", 2: "TALKING"}
 LID_MODES = {0: "CLOSED", 1: "OPEN"}
 STALE_S = 2.0  # same staleness rule the FSM applies to vision
 
@@ -118,7 +117,6 @@ class Watcher:
                 "request": fields[OFF_AUDIO_REQUEST_ID // 4],
                 "cancel": fields[OFF_AUDIO_CANCEL_ID // 4],
                 "clip": fields[OFF_CLIP_ID // 4],
-                "face": FACE_MODES.get(fields[OFF_FACE_MODE // 4], "?"),
                 "lid": LID_MODES.get(fields[OFF_LID_MODE // 4], "?"),
             },
             "vision": {
@@ -188,7 +186,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
  <text class="lbl" x="285" y="74">state: <tspan id="f_state" fill="#fff"></tspan></text>
  <text class="lbl" x="285" y="94">controller: <tspan id="f_ctrl" fill="#fff"></tspan></text>
  <text class="lbl" x="285" y="114">request: <tspan id="f_req" fill="#fff"></tspan>  cancel: <tspan id="f_cancel" fill="#fff"></tspan></text>
- <text class="lbl" x="285" y="134">clip: <tspan id="f_clip" fill="#fff"></tspan>  face: <tspan id="f_face" fill="#fff"></tspan></text>
+ <text class="lbl" x="285" y="134">clip: <tspan id="f_clip" fill="#fff"></tspan></text>
  <text class="lbl" x="285" y="154">lid: <tspan id="f_lid" fill="#fff"></tspan></text>
 
  <!-- vision box -->
@@ -229,7 +227,7 @@ async function poll(){
   if(!s.fsm){return;}
   t("f_state", s.fsm.state); t("f_ctrl", s.fsm.controller ? "CONNECTED" : "no");
   t("f_req", s.fsm.request); t("f_cancel", s.fsm.cancel);
-  t("f_clip", s.fsm.clip); t("f_face", s.fsm.face); t("f_lid", s.fsm.lid);
+  t("f_clip", s.fsm.clip); t("f_lid", s.fsm.lid);
   t("v_obj", s.vision.object_present); t("v_age", s.vision.stale_s);
   t("v_alive", s.vision.alive ? "ALIVE" : "STALE");
   t("a_done", s.audio.completed); t("a_status", s.audio.status);

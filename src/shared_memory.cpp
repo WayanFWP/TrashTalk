@@ -23,13 +23,8 @@ namespace {
 
 void Log(const std::string& line) { std::cout << line << std::endl; }
 
-std::uint32_t MapFace(FaceMode f) {
-    // FaceMode wire values already match ShmFace (0 neutral, 1 angry, 2 talking).
-    return static_cast<std::uint32_t>(f);
-}
-
 std::uint32_t MapLid(LidMode l) {
-    // Contract lid_mode: 0 closed, 1 open; the "speaking" lid is open.
+    // Contract lid_mode: 0 closed, 1 open.
     return l == LidMode::kClosed ? 0u : 1u;
 }
 
@@ -161,7 +156,7 @@ ShmSnapshot SharedBus::Read() const {
 void SharedBus::WriteCpp(std::uint32_t cpp_heartbeat, RobotState state,
                          std::uint32_t audio_request_id,
                          std::uint32_t audio_cancel_id, std::uint32_t clip_id,
-                         FaceMode face, LidMode lid) const {
+                         LidMode lid) const {
     if (!valid()) return;
     std::uint32_t f[16];
     ::flock(fd_, LOCK_EX);
@@ -172,7 +167,7 @@ void SharedBus::WriteCpp(std::uint32_t cpp_heartbeat, RobotState state,
     f[shm_off::kRobotState / 4] = static_cast<std::uint32_t>(state);
     f[shm_off::kAudioRequestId / 4] = audio_request_id;
     f[shm_off::kAudioCancelId / 4] = audio_cancel_id;
-    f[shm_off::kFaceMode / 4] = MapFace(face);
+    f[shm_off::kReservedFace / 4] = 0u;  // legacy face_mode stays reserved
     f[shm_off::kLidMode / 4] = MapLid(lid);
     f[shm_off::kClipId / 4] = clip_id;
     std::memcpy(map_, f, sizeof(f));
@@ -323,18 +318,67 @@ void ShmBridge::Tick() {
         }
     }
 
+    if (manual_in_flight_ && now > manual_deadline_) {
+        Log("[IPC] manual say request=" +
+            std::to_string(manual_in_flight_->request_id) +
+            " timed out (audio worker down?)");
+        manual_in_flight_.reset();
+    }
+
+    // ---- audio -> FSM: forward PLAYING once per request so the lid animates
+    // only while the worker confirms playback; the FSM re-validates the id.
+    const bool playing =
+        status == static_cast<std::uint32_t>(ShmAudioStatus::kPlaying);
+    if (fsm_in_flight_ && playing &&
+        playing_announced_ != fsm_in_flight_->request_id) {
+        playing_announced_ = fsm_in_flight_->request_id;
+        Event e;
+        e.type = EventType::kAudioPlaying;
+        e.request_id = fsm_in_flight_->request_id;
+        robot_.Post(e);
+    }
+    if (manual_in_flight_ && playing) {
+        if (!manual_speaking_) {
+            manual_speaking_ = true;
+            manual_lid_next_ = now;  // first toggle immediately
+        }
+        if (now >= manual_lid_next_) {
+            hw_.SetLid(hw_.last_lid() == LidMode::kOpen ? LidMode::kClosed
+                                                        : LidMode::kOpen);
+            manual_lid_next_ = now + cfg_.lid_toggle;
+        }
+    } else if (manual_speaking_) {
+        manual_speaking_ = false;
+        hw_.SetLid(LidMode::kClosed);
+    }
+
     // ---- FSM update (may enter/leave MOCKING; hook draws the clip) ----
     robot_.Update();
 
     // ---- FSM -> shm ----
     const RobotState st = robot_.state();
     const std::uint32_t active = robot_.active_request_id();
+    if (manual_in_flight_ && st != RobotState::kTeleop) {
+        cancel_field_ = manual_in_flight_->request_id;
+        if (manual_in_flight_->from_bag) {
+            bag_.Return(manual_in_flight_->clip_id);
+        }
+        Log("[IPC] manual say request=" +
+            std::to_string(manual_in_flight_->request_id) +
+            " canceled (left TELEOP)");
+        manual_in_flight_.reset();
+        if (manual_speaking_) {
+            manual_speaking_ = false;
+            hw_.SetLid(LidMode::kClosed);
+        }
+    }
     if (st == RobotState::kMocking && active != 0) {
         if (active != written_request_) {
             written_request_ = active;
             cancel_field_ = 0;
+            playing_announced_ = 0;
             if (pending_clip_) {
-                fsm_in_flight_ = InFlight{active, *pending_clip_};
+                fsm_in_flight_ = InFlight{active, *pending_clip_, true};
                 written_clip_ = *pending_clip_;
                 auto it = clips_.find(*pending_clip_);
                 Log("[IPC] audio request=" + std::to_string(active) + " clip=" +
@@ -361,20 +405,15 @@ void ShmBridge::Tick() {
                 " consumed (" + StateWireName(st) + ")");
         }
         fsm_in_flight_.reset();
-    }
-
-    if (manual_in_flight_ && now > manual_deadline_) {
-        Log("[IPC] manual say request=" +
-            std::to_string(manual_in_flight_->request_id) +
-            " timed out (audio worker down?)");
-        manual_in_flight_.reset();
+        playing_announced_ = 0;
     }
 
     bus_.WriteCpp(++heartbeat_, st, written_request_, cancel_field_,
-                  written_clip_, hw_.last_face(), hw_.last_lid());
+                  written_clip_, hw_.last_lid());
 }
 
-bool ShmBridge::Say(std::uint32_t clip_id, std::string& err) {
+bool ShmBridge::StartManualClip(std::uint32_t clip_id, bool from_bag,
+                                std::string& err) {
     if (!bus_.valid()) {
         err = "shared memory not running";
         return false;
@@ -383,20 +422,61 @@ bool ShmBridge::Say(std::uint32_t clip_id, std::string& err) {
         err = "say requires TELEOP (manual mode)";
         return false;
     }
+    if (manual_in_flight_) {
+        err = "BUSY";
+        return false;
+    }
     const auto it = clips_.find(clip_id);
     if (it == clips_.end()) {
         err = "unknown clip_id " + std::to_string(clip_id);
         return false;
     }
+    // Demo default (Phase 4 §8): command STOP while manual speech starts.
+    Event stop_evt;
+    stop_evt.type = EventType::kManualMotion;
+    stop_evt.motion = MotionCommand::kStop;
+    robot_.Post(stop_evt);
+
     const std::uint32_t id = robot_.NextRequestId();
-    written_request_ = id;   // sticky: published by the next Tick()
+    written_request_ = id;  // sticky: published by the next Tick()
     written_clip_ = clip_id;
-    manual_in_flight_ = InFlight{id, clip_id};
+    cancel_field_ = 0;
+    manual_in_flight_ = InFlight{id, clip_id, from_bag};
     manual_deadline_ =
         std::chrono::steady_clock::now() +
         std::chrono::milliseconds(it->second.duration_ms) + std::chrono::seconds(3);
     Log("[IPC] manual say request=" + std::to_string(id) + " clip=" +
-        std::to_string(clip_id) + " (" + it->second.file + ")");
+        std::to_string(clip_id) + " (" + it->second.file + ")" +
+        (from_bag ? " [bag]" : ""));
+    return true;
+}
+
+bool ShmBridge::Say(std::uint32_t clip_id, std::string& err) {
+    return StartManualClip(clip_id, false, err);
+}
+
+bool ShmBridge::SayRecorded(std::string& err) {
+    if (!bus_.valid()) {
+        err = "shared memory not running";
+        return false;
+    }
+    if (robot_.state() != RobotState::kTeleop) {
+        err = "say requires TELEOP (manual mode)";
+        return false;
+    }
+    if (manual_in_flight_) {
+        err = "BUSY";
+        return false;
+    }
+    const auto clip = bag_.Draw();
+    if (!clip) {
+        err = "shuffle bag is empty";
+        return false;
+    }
+    if (!StartManualClip(*clip, true, err)) {
+        bag_.Return(*clip);
+        return false;
+    }
     return true;
 }
 

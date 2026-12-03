@@ -50,7 +50,7 @@ public:
     // One LOCK_EX transaction; non-C++ fields are read-modify-write preserved.
     void WriteCpp(std::uint32_t cpp_heartbeat, RobotState state,
                   std::uint32_t audio_request_id, std::uint32_t audio_cancel_id,
-                  std::uint32_t clip_id, FaceMode face, LidMode lid) const;
+                  std::uint32_t clip_id, LidMode lid) const;
 
 private:
     SharedBus() = default;
@@ -73,6 +73,7 @@ ClipManifest LoadClipManifest(const std::string& path, std::string& err);
 struct BridgeConfig {
     std::chrono::milliseconds vision_stale{2000};             // heartbeat silence
     std::chrono::milliseconds default_speech_timeout{12000};  // empty manifest
+    std::chrono::milliseconds lid_toggle{300};                // manual say animation
 };
 
 // Glue between the FSM and the shm block. Runs on the main loop only.
@@ -87,9 +88,11 @@ public:
     // One main-loop tick: snapshot -> events -> robot.Update() -> write fields.
     void Tick();
 
-    // Manual `say <id>` (TELEOP only): plays an explicit clip without entering
-    // MOCKING and without consuming the bag (PRD §5).
+    // Manual `say <id>` / `say recorded` (TELEOP only): plays a clip without
+    // entering MOCKING. Explicit ids never consume the bag; `say recorded`
+    // draws from the bag and returns the clip if canceled (PRD Phase 4 §8).
     bool Say(std::uint32_t clip_id, std::string& err);
+    bool SayRecorded(std::string& err);
 
     // RobotController mock-start hook: draw a clip and return its per-clip
     // playback timeout (duration_ms + 3 s, P3-R11). Runs while Update() holds
@@ -100,8 +103,10 @@ private:
     struct InFlight {
         std::uint32_t request_id;
         std::uint32_t clip_id;
+        bool from_bag{false};
     };
 
+    bool StartManualClip(std::uint32_t clip_id, bool from_bag, std::string& err);
     static const char* StatusName(std::uint32_t status);
 
     RobotController& robot_;
@@ -119,6 +124,9 @@ private:
     std::uint32_t written_clip_{0};              // sticky clip field
     std::uint32_t cancel_field_{0};              // sticky until the worker acks
     std::uint32_t last_completed_seen_{0};
+    std::uint32_t playing_announced_{0};         // FSM request whose PLAYING was forwarded
+    bool manual_speaking_{false};                // manual say lid animation
+    std::chrono::steady_clock::time_point manual_lid_next_{};
 
     int vision_level_{0};  // last level posted to the FSM
     std::uint32_t last_hb_{0};

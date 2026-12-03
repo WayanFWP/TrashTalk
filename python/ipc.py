@@ -7,7 +7,7 @@ short flock-protected copies (never holding the lock across blocking work).
 
 Field ownership — one logical writer per field (P3-R04):
     C++     : cpp_heartbeat, controller_connected, robot_state,
-              audio_request_id, audio_cancel_id, face_mode, lid_mode, clip_id
+              audio_request_id, audio_cancel_id, reserved_face, lid_mode, clip_id
     vision  : vision_heartbeat, object_present
     audio   : audio_completed_id, audio_status
 """
@@ -34,7 +34,7 @@ OFF_AUDIO_REQUEST_ID = 28
 OFF_AUDIO_COMPLETED_ID = 32
 OFF_AUDIO_STATUS = 36
 OFF_AUDIO_CANCEL_ID = 40
-OFF_FACE_MODE = 44
+OFF_RESERVED_FACE = 44  # legacy face_mode, always 0 (face output removed)
 OFF_LID_MODE = 48
 OFF_SESSION_NONCE = 52  # reserved_0: fresh value per C++ session
 OFF_CLIP_ID = 56
