@@ -40,7 +40,7 @@ Provide the **same controller-session and event interface** through BLE **only i
 
 ### Explicitly out of scope
 
-- Real STM32 motor/servo integration, camera, detection, real speech or Gemini API.
+- Real ESP32 motor/servo/sonar integration (Phase 5), camera, detection, real audio or Gemini API.
 - ROS, cloud server, accounts/database, login pages, phone app, public Internet exposure.
 - Joystick physics, streaming video, multiuser control, internet-wide remote access.
 - Assuming that any QR scan or generic Bluetooth pairing gives safe motor-control authority.
@@ -51,7 +51,7 @@ Provide the **same controller-session and event interface** through BLE **only i
 
 **US-02 — Manual control.** As a user, I tap a direction button once to start repeated movement commands, and tap it again (or tap STOP or another direction) to make the robot stop, rather than continue indefinitely.
 
-**US-03 — Mode priority.** As the robot, I switch from `IDLE`, `MOCKING` or `COOLDOWN` to `TELEOP` when a valid controller takes control, stopping autonomous output and invalidating any mock TTS request.
+**US-03 — Mode priority.** As the robot, I switch from `IDLE`, `MOCKING` or `COOLDOWN` to `TELEOP` when a valid controller takes control, stopping autonomous output and invalidating any mock audio request.
 
 **US-04 — Session loss.** As the robot, I issue `STOP` and return to `IDLE` when the controller disconnects or heartbeat expires. A lost button-command stream stops motion **before** the longer session timeout expires.
 
@@ -82,7 +82,7 @@ Provide the **same controller-session and event interface** through BLE **only i
     +-------------------+---------------------+
                         | phase 2 onward
               /dev/shm/trashtalk_v1
-                 Python vision / TTS
+                 Python vision / audio
 
    Optional 1.5B: BLE adapter -----+ to the SAME event queue
 ```
@@ -157,7 +157,7 @@ UNPAIRED
 | **Motion-command lease** | **350 ms** since last valid held-direction refresh | `STOP` immediately; **stay in TELEOP** if session heartbeat still valid |
 | **Session heartbeat lease** | **2,000 ms** since last valid heartbeat (or accepted input) | `STOP`, clear active driver/session, emit `CONTROLLER_DISCONNECTED`, enter `IDLE` |
 
-These are **software-demo target values**, not verified safe physical stopping times. Re-evaluate them with actual speed, sensors and STM32 watchdog in Phase 5. Use `std::chrono::steady_clock` for deadlines.
+These are **software-demo target values**, not verified safe physical stopping times. Re-evaluate them with actual speed, sensors and the ESP32 motor failsafe in Phase 5. Use `std::chrono::steady_clock` for deadlines.
 
 ### Mode and event mapping
 
@@ -169,7 +169,7 @@ These are **software-demo target values**, not verified safe physical stopping t
 | `STOP` or direction toggled off | Immediately mock STOP; remain `TELEOP` |
 | Motion refresh watchdog expires | STOP; remain `TELEOP` |
 | Explicit release / heartbeat timeout | STOP; publish disconnect; `→ IDLE` |
-| Valid connection during `MOCKING` | STOP, cancel/invalidate mock speech request, reset face/lid, `→ TELEOP` |
+| Valid connection during `MOCKING` | STOP, cancel/invalidate mock audio request, close lid, `→ TELEOP` |
 | Object detection while connected | Ignore autonomous mocking trigger (existing Phase 1 rule) |
 | Second client attempts to claim active slot | Reject / return busy; do not steal first client's control |
 
@@ -254,7 +254,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 | P1.5-R10 | Must | Exactly one controller owns the manual slot at a time. |
 | P1.5-R11 | Must | Mock front-ultrasonic threshold still prevents `FORWARD` in `TELEOP`. |
 | P1.5-R12 | Must | Browser shows accurate Connected/Disconnected and IDLE/TELEOP statuses. |
-| P1.5-R13 | Must | No real STM32, camera or TTS service is needed to demonstrate the phase. |
+| P1.5-R13 | Must | No real ESP32 hardware, camera or audio service is needed to demonstrate the phase. |
 | P1.5-R14 | Should | Reject stale or duplicated sequenced control commands. |
 | P1.5-R16 | Must | Connection is an explicit **CONNECT/DISCONNECT toggle**. After an explicit DISCONNECT the client must not auto-reclaim while the page stays open; reconnection only via CONNECT. (Fixes the observed silent-reconnect defect.) |
 | P1.5-R17 | Should | **Vision panel:** embed the raw stream from the Phase 2 detector (`:8081/raw`) with an `object_present` status line (`:8081/state`); degrade to a "Vision offline" placeholder when the detector is not running, without affecting control. |
@@ -316,7 +316,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 - Tapping DISCONNECT reliably disconnects and the page does not silently reconnect (P1.5-T15).
 - The vision panel embeds the raw stream and degrades gracefully when the detector is off (P1.5-T16).
 - The robot logic continues to update when the webpage is disconnected or slow.
-- P1.5-T01 through P1.5-T16 pass; no camera, real audio, BLE or STM32 is required.
+- P1.5-T01 through P1.5-T16 pass; no camera, real audio, BLE or ESP32 hardware is required.
 
 **Phase 1.5B is complete separately only if** BLE device selection, session claims, commands, disconnect behavior and ownership checks are demonstrated on a real supported phone. Do not claim it works without actual BLE hardware/browser testing.
 
@@ -324,7 +324,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 
 - `RobotController` and C++ FSM remain in charge of `controller_connected` and `robot_state`.
 - Phase 2 shared-memory fields at **byte offset 20** (`controller_connected`) and **24** (`robot_state`) remain C++-owned; the web server updates the FSM, **then C++ publishes the resulting state** to shared memory.
-- Python OpenCV and TTS workers **must not** take controller ownership or write these fields.
+- Python OpenCV and audio workers **must not** take controller ownership or write these fields.
 - Web commands stay on the C++ HTTP/BLE adapter: do not mix JSON network commands into binary shared memory.
 - No change to existing FSM states, speech IDs or mock behavior is required; Phase 1.5 replaces simulated manual `connect` and movement input with real phone events.
 
@@ -352,4 +352,4 @@ trashtalk/
     └── web_controller_tests.md
 ```
 
-**Build-order rule:** Implement the QR/Wi-Fi remote first, then Phase 2 Python IPC, Phase 3 vision and Phase 4 voice/face/lid. The software-only robot should already be remotely controllable before computer vision is connected.
+**Build-order rule:** Implement the QR/Wi-Fi remote first, then Phase 2 Python IPC, Phase 3 vision, Phase 4 voice/lid and Phase 5 ESP32 hardware. The software-only robot should already be remotely controllable before computer vision is connected.
