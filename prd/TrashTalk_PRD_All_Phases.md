@@ -1,4 +1,4 @@
-# TrashTalk — Complete PRD (Phases 1–4)
+# TrashTalk — Complete PRD (Phases 1–4 + Phase 5)
 
 _Combined copy. The individual phase files are the editable sources._
 
@@ -9,30 +9,42 @@ _Combined copy. The individual phase files are the editable sources._
 
 # Product Requirements Document — TrashTalk (Master)
 
-**Version:** 1.0 | **Scope:** Phases 1–4 | **Type:** College toy-robot prototype
+**Version:** 1.1 | **Scope:** Phases 1–4 (software) + Phase 5 (ESP32 hardware) | **Type:** College toy-robot prototype
 
 ## 1. Product overview
 
-TrashTalk is a small mobile toy robot that patrols an area, notices a demo object on the floor, **stops**, plays a sarcastic pre-recorded clip, displays an expressive face, and moves its lid like a talking mouth. The robot can also be switched into a manually controlled mode. It is intended as an entertaining, interactive demonstration—not a reliable commercial trash classifier, autonomous cleaner or advanced navigation platform.
+TrashTalk is a small mobile toy robot (**40 cm long × 20 cm wide × 22 cm high**) that patrols an area, notices a demo object on the floor, **stops**, plays a sarcastic pre-recorded clip through a USB speaker, and moves its lid—a single servo—like a talking mouth. The robot can also be switched into a manually controlled mode. It is intended as an entertaining, interactive demonstration—not a reliable commercial trash classifier, autonomous cleaner or advanced navigation platform.
 
-The source proposal describes a more ambitious pipeline (OpenCV initial detection → approach object → Gemini/LMM rubbish verification → generated mocking text → TTS, face, lid and cooldown). The implementation **agreed during planning** is simpler: detect a suitable object in a controlled demo area and play **pre-recorded** mocking clips (no TTS synthesis, no Gemini). These PRDs deliberately document the simplified implementation rather than silently claiming it meets the original Gemini-verification feature.
+The source proposal describes a more ambitious pipeline (OpenCV initial detection → approach object → Gemini/LMM rubbish verification → generated mocking text → TTS, face, lid and cooldown). The implementation **agreed during planning** is simpler: detect a suitable object in a controlled demo area and play **pre-recorded** mocking clips (no TTS synthesis, no Gemini). The **face/LCD display is removed from the agreed scope**; the lid servo is the only expressive output. These PRDs deliberately document the simplified implementation rather than silently claiming it meets the original Gemini-verification feature.
 
 ## 2. Product goals and boundaries
 
-### Must deliver by the end of Phase 4
+### Must deliver by the end of Phase 4 (software)
 
 1. A C++17 program that owns all high-level robot states and transitions.
 2. A responsive main loop that never waits synchronously for computer vision or speech to finish.
 3. Separate Python services that exchange state with the C++ controller using Linux shared memory.
 4. OpenCV detection of **selected, visually distinct demo objects** within a floor region, with debounce/latch handling to avoid repeated triggers.
-5. A completed mocking sequence: **stop simulated motors → play clip → animate face/lid in parallel → completion event → cooldown → return to idle**.
+5. A completed mocking sequence: **stop motors → play clip → animate lid → completion event → cooldown → return to idle**.
 6. Console-simulated TELEOP mode with higher priority than an autonomous mocking sequence.
 7. A full end-to-end **software-only** demo on a Linux development machine or Raspberry Pi, with hardware outputs mocked.
 
+### Phase 5 — real hardware (ESP32)
+
+Replace the mocked hardware backend with the existing ESP32 firmware in `TrashTalk_esp32/`:
+
+- L298N differential-drive motors.
+- One lid servo on GPIO32.
+- HC-SR04 front sonar and MPU6050 IMU.
+- Binary USB serial link from the Raspberry Pi at 115200 baud.
+
+The C++ controller remains the single decision-maker; the serial bridge only translates its commands and telemetry.
+
 ### Explicitly out of scope through Phase 4
 
-- Real STM32 UART integration, motor driver firmware, ultrasonic sensor reading, or physical servo movement.
-- Production-grade obstacle avoidance; obstacle-distance values are simulated for now.
+- Real ESP32 serial integration from the C++ controller (delivered in Phase 5); through Phase 4 hardware outputs are mocked.
+- **Software/LCD face and facial animation: removed.** No `face_service.py`; the lid servo is the only expressive output.
+- Production-grade obstacle avoidance; the single front sonar is simulated through Phase 4 and is not a 360° safety system.
 - ROS/ROS 2, SLAM, navigation mapping, object tracking and path planning.
 - Gemini/LMM verification, trash/non-trash classification, dynamic AI-generated insults.
 - Speech synthesis (TTS): the robot's voice is a set of **pre-recorded clips** chosen by a C++ shuffle bag.
@@ -43,41 +55,39 @@ The source proposal describes a more ambitious pipeline (OpenCV initial detectio
 
 ```text
                          Raspberry Pi / Linux
- ┌─────────────────────────────────────────────────────────┐
- │                C++17 ROBOT CONTROLLER                   │
- │  FSM, events, controller priority, mocked motor output  │
- └──────────────────────┬──────────────────────────────────┘
-                        │ mmap shared memory + flock lock
-              ┌─────────┴──────────┐
-              │                    │
-     ┌────────▼────────┐  ┌────────▼──────────────────────┐
-     │ Python OpenCV   │  │ Python clip playback (aplay)  │
-     │ floor ROI,      │  │ + face service                │
-     │ debounce        │  │ animated face                 │
-     └─────────────────┘  └───────────────────────────────┘
-                        │
-              mocked hardware interface
-                        │
-               Future Phase 5 only:
-              Raspberry Pi UART → STM32
-              motors / ultrasonic / lid
+ ┌──────────────────────────────────────────────────────────────┐
+ │                C++17 ROBOT CONTROLLER                        │
+ │  FSM, events, controller priority, hardware abstraction      │
+ └───────────────┬──────────────────────────────┬───────────────┘
+                 │ mmap shared memory + flock   │ USB serial 115200
+        ┌────────┴────────┐             ┌───────▼─────────────────┐
+        │ Python OpenCV   │             │ ESP32 firmware          │
+        │ floor ROI,      │             │ L298N motors            │
+        │ debounce        │             │ lid servo (GPIO32)      │
+        └─────────────────┘             │ HC-SR04 sonar           │
+        ┌─────────────────┐             │ MPU6050 IMU             │
+        │ Python audio    │             └─────────────────────────┘
+        │ aplay → USB     │
+        │ speaker on Pi   │
+        └─────────────────┘
+   Python services produce information and media only.
 ```
 
-**Ownership rule:** C++ is the single authority for robot state, movement, servo requests and mode transitions. Python produces **information and media** (vision state, TTS completion, face rendering), not autonomous movement commands. Shared memory is a communication mechanism, **not** an event queue by itself; software detects changes by comparing counters, status or latched values.
+**Ownership rule:** C++ is the single authority for robot state, movement, servo requests and mode transitions. Python produces **information and media** (vision state, clip playback), not autonomous movement commands. The ESP32 executes motor/servo frames and reports telemetry; it must not invent autonomous motion. Shared memory is a communication mechanism, **not** an event queue by itself; software detects changes by comparing counters, status or latched values.
 
 ## 4. Primary behavior
 
 ### Autonomous / idle
 
 ```text
-START → IDLE/patrol (simulated)
-       ├─ simulated obstacle close → stop/rotate (simulated) → patrol
+START → IDLE/patrol (mock through Phase 4, ESP32 in Phase 5)
+       ├─ obstacle inside threshold → stop/turn (mock through Phase 4) → patrol
        ├─ stable object appears → MOCKING
        │     → stop movement
        │     → play next clip from the shuffle bag
-       │     → face and lid animate during playback
+       │     → lid animates during playback
        │     → clip completed / failed / timed out
-       │     → face neutral + lid closed
+       │     → lid closed
        │     → COOLDOWN (default 5 s)
        │     → IDLE
        └─ controller takes priority → TELEOP
@@ -87,20 +97,20 @@ START → IDLE/patrol (simulated)
 
 ```text
 Controller connects → safely stop autonomous output → TELEOP
-TELEOP: user commands simulated forward/back/left/right/stop; mock front-ultrasonic safety may block forward motion.
+TELEOP: user commands forward/back/left/right/stop; front-sonar safety may block forward motion.
 Controller disconnects → stop → IDLE.
-Manual speech request → speech service; does not hand control to autonomous detection.
+Manual speech request → audio service; does not hand control to autonomous detection.
 ```
 
-**Priority order:** (1) simulated safety stop, (2) manual controller takeover, (3) completion/cancel/timeout of an active speech request, (4) camera detection, (5) default patrol. No detection event may bypass a higher-priority transition.
+**Priority order:** (1) safety stop, (2) manual controller takeover, (3) completion/cancel/timeout of an active speech request, (4) camera detection, (5) default patrol. No detection event may bypass a higher-priority transition.
 
 ## 5. FSM contract
 
 | State | Meaning | Primary exit conditions |
 |---|---|---|
-| `IDLE` | Autonomous patrol / scan (includes simple simulated obstacle avoidance) | Controller connects → `TELEOP`; debounced new object + eligible → `MOCKING` |
-| `TELEOP` | Manual commands, mock safety checks | Controller disconnects → `IDLE` |
-| `MOCKING` | Stationary; coordinated voice/face/lid | Clip completed/error/timeout → `COOLDOWN`; controller takeover → `TELEOP` |
+| `IDLE` | Autonomous patrol / scan (includes simple obstacle avoidance) | Controller connects → `TELEOP`; debounced new object + eligible → `MOCKING` |
+| `TELEOP` | Manual commands, safety checks | Controller disconnects → `IDLE` |
+| `MOCKING` | Stationary; coordinated voice/lid | Clip completed/error/timeout → `COOLDOWN`; controller takeover → `TELEOP` |
 | `COOLDOWN` | Suppress immediate repeat | Timer expired → `IDLE`; controller connects → `TELEOP` |
 
 `MOCKING` must have a timeout; a missing Python callback must never trap the FSM indefinitely. A completed request is valid **only if its request ID matches the currently active one**. A persistent `object_present=true` must not cause multiple triggers; it can re-arm only after stable absence.
@@ -110,21 +120,41 @@ Manual speech request → speech service; does not hand control to autonomous de
 | Layer | Decision | Rationale |
 |---|---|---|
 | Main program | C++17 / CMake | Developer preference and centralized FSM |
-| Python runtime | Python 3 | Convenient OpenCV, TTS and display integration |
+| Python runtime | Python 3 | Convenient OpenCV and audio integration; no face renderer |
 | IPC | `/dev/shm/trashtalk_v1`, `mmap`, short `flock`-protected reads/writes | Minimal Linux-specific shared-memory contract |
 | Vision | OpenCV HSV or controlled-scene segmentation | Low effort, sufficient for predictable demo conditions |
-| TTS | **Removed.** Voice is pre-recorded clips played by `audio_service.py` via `aplay` (mp4→WAV converted offline); mock backend sleeps the clip duration | No synthesis dependency, deterministic per-clip timeouts, lowest latency on the Pi |
-| Face | Python/OpenCV-drawn face window or display preview | Quick prototyping before LCD mounting |
-| Lid / motion | C++ hardware abstraction mock (prints/states) | Real STM32 integration deferred |
+| Voice/audio | **Pre-recorded WAV clips** played by `audio_service.py` via `aplay` to a **USB speaker on the Raspberry Pi**; ALSA device configurable; mock backend sleeps the clip duration | No synthesis dependency, deterministic per-clip timeouts, lowest latency on the Pi |
+| Lid / motion | ESP32: L298N differential drive + **one servo on GPIO32**; mocked hardware backend until Phase 5 | Matches the existing firmware and physical robot |
+| Serial link | Binary protocol `AA 55` frame, CRC16-CCITT, USB CDC 115200; telemetry ≈20 Hz; motor keepalive ≤100 ms | Framed, checked and already implemented in `TrashTalk_esp32/` |
+| Face | **Removed.** No face service, LCD or facial animation | Not part of the agreed build; lid is the only expression |
+
+### 6.1 Physical envelope and turning clearance
+
+| Item | Value |
+|---|---|
+| Body | 40 cm long (front–back) × 20 cm wide × 22 cm high |
+| Front sonar | Centre of the front face, 10 cm from each side, mounted 10–12 cm above the floor |
+| Farthest corner from body centre | `sqrt(20² + 10²)` = **22.4 cm** |
+| Worst-case front corner when pivoting at the rear axle | `sqrt(40² + 10²)` = **41.2 cm** |
+
+Rules:
+
+- Stop at **25 cm** from the front sonar by default; **20 cm is the absolute minimum**.
+- Resume patrol only above **35 cm** (hysteresis) to avoid stop–turn–stop oscillation.
+- On an obstacle inside the threshold: STOP, wait ≈100 ms, turn 90° at low PWM for **600–800 ms**, STOP, measure again. Repeat at most 3 times, then wait.
+- The turn is **timer-driven** in the C++ FSM (or hardware bridge); never re-issue a turn command every telemetry tick.
+- A single front sonar cannot see the sides or rear. A 360° turn is not guaranteed safe; the demo area must be controlled.
 
 ## 7. Phase delivery map
 
 | Phase | Objective | Concrete deliverable | Gate to continue |
 |---|---|---|---|
 | **1** | Make decisions correct | C++ console FSM and simulated event inputs | Mode changes, single mock, cooldown, safety simulation all pass |
+| **1.5** | Add a phone remote | QR web controller over Wi-Fi, optional BLE | Session, takeover, leases and disconnect tests pass |
 | **2** | Produce camera events | Standalone Python OpenCV detector with debounced `object_present` and output sinks (log / preview / `--emit-console` bridge) | Recorded-clip + camera tests pass; FSM triggers once via the console bridge |
 | **3** | Connect independent processes | Shared-memory contract: Milestone A = detector flag via shm; Milestone B = `audio_service.py` playing `config/clips.csv` clips by `clip_id` | Nonblocking C++ loop; restart/stale-response and shuffle-bag cases pass |
-| **4** | Make robot expressive | Face service, simulated lid motion, integrated software demo | Clip/face/lid run concurrently; FSM recovers from completion/failure |
+| **4** | Make the lid expressive | C++ lid animation synchronized with clip playback; simulated servo output, integrated software demo | Lid toggles only while playing; FSM recovers from completion/failure |
+| **5** | Use the real ESP32 hardware | Serial-backed hardware interface (`--serial`), motor/lid/sonar telemetry, keepalive and failsafe | Real motors, lid and sonar work from the C++ FSM; link loss stops the robot |
 
 **Phase 1 addendum — shuffle bag:** clip selection lives in **C++** and is built on the Phase 1 codebase: pure logic, unit-testable from the console with a seeded RNG **before any audio exists** (no repeat until exhaustion, no back-to-back repeat across reshuffle, canceled clips return to the bag, error/timeout consumes, explicit IDs never consume).
 
@@ -141,17 +171,18 @@ trashtalk/
 │   ├── robot_controller.hpp
 │   ├── event.hpp
 │   ├── hardware_iface.hpp
-│   └── shared_contract.hpp
+│   ├── shared_contract.hpp
+│   └── serial_hardware.hpp      # Phase 5
 ├── src/
 │   ├── main.cpp
 │   ├── robot_controller.cpp
 │   ├── mock_hardware.cpp
-│   └── shared_memory.cpp
+│   ├── shared_memory.cpp
+│   └── serial_hardware.cpp      # Phase 5
 ├── python/
 │   ├── ipc.py
 │   ├── vision_service.py
-│   ├── audio_service.py
-│   └── face_service.py
+│   └── audio_service.py
 ├── tests/
 │   ├── fsm_tests.cpp
 │   ├── ipc_smoke_test.py
@@ -159,6 +190,8 @@ trashtalk/
 └── docs/
     └── prd/
 ```
+
+`TrashTalk_esp32/` is a separate firmware repository. Decide whether it becomes a submodule or whether `include/protocol.h` is copied with a recorded version before Phase 5.
 
 No need to create empty future-phase files at the start: implement this layout incrementally.
 
@@ -170,24 +203,33 @@ No need to create empty future-phase files at the start: implement this layout i
 | E02 | Controller connects | Enters TELEOP; autonomous mocking does not trigger |
 | E03 | Stable demo object in IDLE | Exactly one mocking request; motor output STOP |
 | E04 | Object persists throughout speech and cooldown | No repeated mocking |
-| E05 | Clip playback completes | Face neutral, lid closed, cooldown, then IDLE |
-| E06 | Audio service crashes or never responds | Per-clip timeout resets animation and allows recovery |
+| E05 | Clip playback completes | Lid closed, cooldown, then IDLE |
+| E06 | Audio service crashes or never responds | Per-clip timeout resets lid animation and allows recovery |
 | E07 | Controller connects during mocking | Current speech is canceled/invalidated; TELEOP gets control |
 | E08 | Stale old audio completion arrives | Ignored; must not change current FSM state |
 | E09 | Python camera process stops | C++ keeps running; no new detection event from stale data |
-| E10 | Simulated ultrasonic distance falls below threshold | Motion STOP before avoid/turn or disallowed forward command |
+| E10 | Front sonar distance falls below 25 cm | Motion STOP before turn or disallowed forward command; patrol resumes only above 35 cm |
+| E11 | Serial link lost or ESP32 resets (Phase 5) | C++ reports link loss and STOP; ESP32 failsafe stops motors within 500 ms; both recover without a C++ crash |
+| E12 | Sonar reading stale or invalid (Phase 5) | Detection treated as unavailable; forward motion is not authorized |
+| E13 | Obstacle at 25 cm during IDLE | Stop, one timed 90° turn, no continuous TURN stream; retry only when clear |
+| E14 | USB speaker unplugged during playback | `audio_status=ERROR`; FSM leaves MOCKING through the error/timeout path and recovers |
 
 ## 10. Nonfunctional requirements
 
 - **Responsiveness (development target):** C++ `update()` runs approximately every 50 ms, with no synchronous calls to OpenCV or speech playback. This is a *software target*, not a hard real-time guarantee.
-- **Durability:** All Python workers may start late, exit and restart without forcing a C++ crash.
+- **Durability:** All Python workers may start late, exit and restart without forcing a C++ crash. The serial bridge must also survive ESP32 resets and USB reconnects.
 - **Observability:** Every state transition and important event is logged with timestamp and request ID where applicable.
-- **Demo safety:** At transitions to MOCKING or TELEOP and when sensor readings are invalid, publish a STOP command to the **mock** motor interface; actual physical safety is not claimed until hardware testing.
-- **Configuration:** Timeout, cooldown, debounce thresholds, demo object color and voice backend are configurable constants or settings.
+- **Demo safety:** At transitions to MOCKING or TELEOP and when sensor readings are invalid, publish a STOP command. Through Phase 4 this goes to the mock motor interface. In Phase 5 the serial bridge sends a real STOP, keeps the motor keepalive at **≤100 ms**, and relies on the ESP32 **500 ms failsafe**; `0` means coast, not brake.
+- **Servo safety:** One servo, **no position feedback and no firmware failsafe**. C++ tracks the last commanded angle; every exit from MOCKING or TELEOP speech explicitly sends CLOSED. The firmware start angle is 90°, so the bridge must command the calibrated CLOSED angle once the link is ready (or the firmware start angle must be changed).
+- **Power budget:** The USB speaker and ESP32 may share the Pi's USB power. Use a powered hub or a separate supply if brownout appears, especially on a Pi 3B (1 GB).
+- **Configuration:** Timeout, cooldown, debounce thresholds, demo object color, audio device, lid angles and obstacle thresholds are configurable constants or settings.
+- **Sensor limitation:** One forward-facing sonar provides no side/rear protection; obstacle avoidance is demo-grade only.
 
 ## 11. Dependencies and source alignment
 
-This PRD follows Sections C and D of `ETS_5023231064_TrashTalk.pdf` for dual operating modes, Pi/STM32 split, ultrasonic avoidance, audible teasing, LCD face, lid actuation and cooldown. The predefined-phrase / no-LMM version and the four-phase implementation plan are subsequent developer decisions. This distinction should be stated during project demonstrations and reporting.
+This PRD follows Sections C and D of `ETS_5023231064_TrashTalk.pdf` for dual operating modes, the Pi/controller split, ultrasonic avoidance, audible teasing, lid actuation and cooldown. The predefined-phrase / no-LMM version, the removal of the face/LCD output, the ESP32 (rather than STM32) hardware backend and the five-phase implementation plan are subsequent developer decisions. This distinction should be stated during project demonstrations and reporting.
+
+The ESP32 implementation lives in `TrashTalk_esp32/` and already provides motors, the lid servo, sonar, IMU, binary framing, CRC and a 500 ms motor failsafe. The Raspberry Pi serial bridge is the remaining Phase 5 work.
 
 ---
 
@@ -212,10 +254,10 @@ This PRD follows Sections C and D of `ETS_5023231064_TrashTalk.pdf` for dual ope
 - Accept `object 1` / `object 0` to simulate a debounced camera **level** (not one pulse per frame).
 - Trigger mocking **once** when a newly armed object first becomes present during `IDLE`.
 - Immediately command mock motors to STOP on entering `MOCKING`.
-- Print mock actions for speech, face and lid; no actual parallel Python execution yet.
-- Accept `tts_done` and `tts_error` simulated events. Both must lead to cleanup and `COOLDOWN`.
+- Print mock actions for speech and lid; no actual parallel Python execution yet. The robot has no face display.
+- Accept `tts_done` and `tts_error` simulated events (legacy names for clip-playback completion/failure). Both must lead to cleanup and `COOLDOWN`.
 - Use a steady-clock-based cooldown (default 5 seconds) before resuming `IDLE`.
-- Model a TTS timeout (default 12 seconds) so an event that never completes cannot trap the FSM.
+- Model a speech/clip timeout (default 12 seconds) so an event that never completes cannot trap the FSM.
 - Simulate front ultrasonic readings and a simple avoidance rule; no geometry-aware navigation.
 
 ## 3. Required states
@@ -242,8 +284,8 @@ enum class RobotState {
 | `forward`, `back`, `left`, `right`, `stop` | Manual motion request in TELEOP |
 | `object 1`, `object 0` | Stable object level observed / absent |
 | `distance <cm>` | Simulated front ultrasonic measurement |
-| `tts_done` | Current simulated TTS completes |
-| `tts_error` | Current simulated TTS fails |
+| `tts_done` | Current simulated speech/clip completes |
+| `tts_error` | Current simulated speech/clip fails |
 | `status` | Print state, latch, cooldown, speech ID and current motor command |
 | `quit` | Stop motors and exit |
 
@@ -256,12 +298,10 @@ Log lines resemble:
 [EVENT] object_present=1
 [STATE] IDLE -> MOCKING
 [MOTOR] STOP
-[TTS] request=1 mock phrase requested
-[FACE] ANGRY
+[AUDIO] request=1 mock clip requested
 [LID] SPEAKING (mock)
 [EVENT] tts_done request=1
 [LID] CLOSED
-[FACE] NEUTRAL
 [STATE] MOCKING -> COOLDOWN
 [STATE] COOLDOWN -> IDLE
 [MOTOR] PATROL (mock)
@@ -276,13 +316,14 @@ Log lines resemble:
 | P1-R03 | In `IDLE`, a **new** valid object appearance enters `MOCKING`; a continually present object must not trigger a second request. |
 | P1-R04 | The object event is latched. It is re-armed only after the object is marked absent; Phase 3 will introduce multi-frame absence debounce. |
 | P1-R05 | `MOCKING` always issues STOP before simulated speech and lid actions. |
-| P1-R06 | `tts_done`, `tts_error`, or speech timeout must close the lid, neutralize the face and enter `COOLDOWN`. |
+| P1-R06 | `tts_done`, `tts_error`, or speech timeout must close the lid and enter `COOLDOWN`. |
 | P1-R07 | Controller connection has priority over autonomous behavior; taking control during mocking cancels/invalidates the in-flight request and enters `TELEOP`. |
 | P1-R08 | Controller disconnect immediately issues STOP and returns to `IDLE`. |
-| P1-R09 | In TELEOP, a simulated obstacle closer than the configurable front threshold blocks `forward`. Other controls are demo-only; do not pretend the front sensor protects every direction. |
-| P1-R10 | In IDLE, an obstacle inside the threshold commands STOP and a short simulated turn, then attempts patrol again when clear. |
+| P1-R09 | In TELEOP, a simulated obstacle closer than the configurable front threshold (default **25 cm**; 20 cm minimum) blocks `forward`. Other controls are demo-only; the front sensor is at the front face centre and does not protect the sides or rear. |
+| P1-R10 | In IDLE, an obstacle inside the threshold commands STOP, waits ≈100 ms, turns 90° at low PWM for 600–800 ms, then retries patrol only after the distance clears **35 cm** (hysteresis). At most 3 turn attempts, then wait. |
 | P1-R11 | Mock speaking commands carry a monotonically increasing `request_id`; a late completion for an older request is ignored. |
 | P1-R12 | The FSM can be driven entirely from pre-recorded CLI event sequences for repeatable tests. |
+| P1-R13 | The avoidance turn is timer-driven. Do not re-issue a `TURN` command every 20 Hz update tick; one turn attempt runs for its configured duration or until stopped. |
 
 ## 6. Event and priority design
 
@@ -294,17 +335,17 @@ Inputs are processed in this order each `update()`:
 4. If in IDLE and eligible, consume **one** new object event.
 5. Otherwise continue current state behavior.
 
-**Suggested C++ responsibility split (not a mandated implementation):** `RobotController` owns FSM, `MockHardware` records motor/lid/face outputs, `InputAdapter` turns terminal lines into events, and `main` periodically calls `update()`.
+**Suggested C++ responsibility split (not a mandated implementation):** `RobotController` owns FSM, `MockHardware` records motor/lid outputs, `InputAdapter` turns terminal lines into events, and `main` periodically calls `update()`.
 
 ## 7. State-transition table
 
 | Current | Event / condition | Next | Required actions |
 |---|---|---|---|
 | START | Boot | IDLE | Reset outputs, print status |
-| IDLE | New armed object present + no controller + cooldown inactive | MOCKING | STOP motor, latch object, issue mock TTS request |
+| IDLE | New armed object present + no controller + cooldown inactive | MOCKING | STOP motor, latch object, issue mock speech request |
 | IDLE | Connect | TELEOP | STOP then accept manual commands |
 | TELEOP | Disconnect | IDLE | STOP, clear last manual motion |
-| MOCKING | TTS done/error/timeout | COOLDOWN | Close lid, neutral face, record cooldown start |
+| MOCKING | Speech done/error/timeout | COOLDOWN | Close lid, record cooldown start |
 | MOCKING | Connect | TELEOP | Cancel current mock, STOP, close lid, ignore late result |
 | COOLDOWN | Cooldown elapsed, no controller | IDLE | Resume patrol if safe |
 | COOLDOWN | Connect | TELEOP | STOP, cancel autonomous countdown decision |
@@ -323,6 +364,8 @@ No `MOCKING -> MOCKING` transition while the object remains present.
 - **P1-T08:** With `distance 5`, `forward` is rejected in TELEOP (using a configured threshold greater than 5 cm).
 - **P1-T09:** While object still present in TELEOP, no autonomous mocking occurs.
 - **P1-T10:** After `object 0`, then `object 1` following cooldown, one new mock is allowed.
+- **P1-T11:** With `distance 24`, `forward` is rejected in TELEOP; with `distance 26`, it is allowed (default threshold 25 cm).
+- **P1-T12:** In IDLE, `distance 20` produces one timed turn, not a continuous `TURN` every update; patrol resumes only after `distance 36` or more.
 
 ## 9. Definition of done
 
@@ -333,7 +376,7 @@ No `MOCKING -> MOCKING` transition while the object remains present.
 
 ## 10. Deferred to later phases
 
-Phase 2 supplies stable camera object levels through a standalone detector (first via a throwaway `--emit-console` console bridge, later via shared memory in Phase 3). Phase 3 replaces mock response events with shared-memory acknowledgments and plays pre-recorded clips by `clip_id`. Phase 4 supplies face preview and lid mock animation. UART, actual movement and physical safety belong to Phase 5 or later.
+Phase 2 supplies stable camera object levels through a standalone detector (first via a throwaway `--emit-console` console bridge, later via shared memory in Phase 3). Phase 3 replaces mock response events with shared-memory acknowledgments and plays pre-recorded clips by `clip_id`. Phase 4 supplies lid animation with a simulated servo output. Real movement, the lid servo and sonar belong to Phase 5, implemented by the ESP32 over USB serial. No face/LCD output is part of the plan.
 
 ## 11. Addendum — clip shuffle bag (C++, built on this phase's codebase)
 
@@ -407,7 +450,7 @@ Provide the **same controller-session and event interface** through BLE **only i
 
 ### Explicitly out of scope
 
-- Real STM32 motor/servo integration, camera, detection, real speech or Gemini API.
+- Real ESP32 motor/servo/sonar integration (Phase 5), camera, detection, real audio or Gemini API.
 - ROS, cloud server, accounts/database, login pages, phone app, public Internet exposure.
 - Joystick physics, streaming video, multiuser control, internet-wide remote access.
 - Assuming that any QR scan or generic Bluetooth pairing gives safe motor-control authority.
@@ -418,7 +461,7 @@ Provide the **same controller-session and event interface** through BLE **only i
 
 **US-02 — Manual control.** As a user, I tap a direction button once to start repeated movement commands, and tap it again (or tap STOP or another direction) to make the robot stop, rather than continue indefinitely.
 
-**US-03 — Mode priority.** As the robot, I switch from `IDLE`, `MOCKING` or `COOLDOWN` to `TELEOP` when a valid controller takes control, stopping autonomous output and invalidating any mock TTS request.
+**US-03 — Mode priority.** As the robot, I switch from `IDLE`, `MOCKING` or `COOLDOWN` to `TELEOP` when a valid controller takes control, stopping autonomous output and invalidating any mock audio request.
 
 **US-04 — Session loss.** As the robot, I issue `STOP` and return to `IDLE` when the controller disconnects or heartbeat expires. A lost button-command stream stops motion **before** the longer session timeout expires.
 
@@ -449,7 +492,7 @@ Provide the **same controller-session and event interface** through BLE **only i
     +-------------------+---------------------+
                         | phase 2 onward
               /dev/shm/trashtalk_v1
-                 Python vision / TTS
+                 Python vision / audio
 
    Optional 1.5B: BLE adapter -----+ to the SAME event queue
 ```
@@ -524,7 +567,7 @@ UNPAIRED
 | **Motion-command lease** | **350 ms** since last valid held-direction refresh | `STOP` immediately; **stay in TELEOP** if session heartbeat still valid |
 | **Session heartbeat lease** | **2,000 ms** since last valid heartbeat (or accepted input) | `STOP`, clear active driver/session, emit `CONTROLLER_DISCONNECTED`, enter `IDLE` |
 
-These are **software-demo target values**, not verified safe physical stopping times. Re-evaluate them with actual speed, sensors and STM32 watchdog in Phase 5. Use `std::chrono::steady_clock` for deadlines.
+These are **software-demo target values**, not verified safe physical stopping times. Re-evaluate them with actual speed, sensors and the ESP32 motor failsafe in Phase 5. Use `std::chrono::steady_clock` for deadlines.
 
 ### Mode and event mapping
 
@@ -536,7 +579,7 @@ These are **software-demo target values**, not verified safe physical stopping t
 | `STOP` or direction toggled off | Immediately mock STOP; remain `TELEOP` |
 | Motion refresh watchdog expires | STOP; remain `TELEOP` |
 | Explicit release / heartbeat timeout | STOP; publish disconnect; `→ IDLE` |
-| Valid connection during `MOCKING` | STOP, cancel/invalidate mock speech request, reset face/lid, `→ TELEOP` |
+| Valid connection during `MOCKING` | STOP, cancel/invalidate mock audio request, close lid, `→ TELEOP` |
 | Object detection while connected | Ignore autonomous mocking trigger (existing Phase 1 rule) |
 | Second client attempts to claim active slot | Reject / return busy; do not steal first client's control |
 
@@ -621,7 +664,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 | P1.5-R10 | Must | Exactly one controller owns the manual slot at a time. |
 | P1.5-R11 | Must | Mock front-ultrasonic threshold still prevents `FORWARD` in `TELEOP`. |
 | P1.5-R12 | Must | Browser shows accurate Connected/Disconnected and IDLE/TELEOP statuses. |
-| P1.5-R13 | Must | No real STM32, camera or TTS service is needed to demonstrate the phase. |
+| P1.5-R13 | Must | No real ESP32 hardware, camera or audio service is needed to demonstrate the phase. |
 | P1.5-R14 | Should | Reject stale or duplicated sequenced control commands. |
 | P1.5-R16 | Must | Connection is an explicit **CONNECT/DISCONNECT toggle**. After an explicit DISCONNECT the client must not auto-reclaim while the page stays open; reconnection only via CONNECT. (Fixes the observed silent-reconnect defect.) |
 | P1.5-R17 | Should | **Vision panel:** embed the raw stream from the Phase 2 detector (`:8081/raw`) with an `object_present` status line (`:8081/state`); degrade to a "Vision offline" placeholder when the detector is not running, without affecting control. |
@@ -683,7 +726,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 - Tapping DISCONNECT reliably disconnects and the page does not silently reconnect (P1.5-T15).
 - The vision panel embeds the raw stream and degrades gracefully when the detector is off (P1.5-T16).
 - The robot logic continues to update when the webpage is disconnected or slow.
-- P1.5-T01 through P1.5-T16 pass; no camera, real audio, BLE or STM32 is required.
+- P1.5-T01 through P1.5-T16 pass; no camera, real audio, BLE or ESP32 hardware is required.
 
 **Phase 1.5B is complete separately only if** BLE device selection, session claims, commands, disconnect behavior and ownership checks are demonstrated on a real supported phone. Do not claim it works without actual BLE hardware/browser testing.
 
@@ -691,7 +734,7 @@ Bluetooth and QR pairing are **not** interchangeable implementations. QR-to-web 
 
 - `RobotController` and C++ FSM remain in charge of `controller_connected` and `robot_state`.
 - Phase 2 shared-memory fields at **byte offset 20** (`controller_connected`) and **24** (`robot_state`) remain C++-owned; the web server updates the FSM, **then C++ publishes the resulting state** to shared memory.
-- Python OpenCV and TTS workers **must not** take controller ownership or write these fields.
+- Python OpenCV and audio workers **must not** take controller ownership or write these fields.
 - Web commands stay on the C++ HTTP/BLE adapter: do not mix JSON network commands into binary shared memory.
 - No change to existing FSM states, speech IDs or mock behavior is required; Phase 1.5 replaces simulated manual `connect` and movement input with real phone events.
 
@@ -719,7 +762,7 @@ trashtalk/
     └── web_controller_tests.md
 ```
 
-**Build-order rule:** Implement the QR/Wi-Fi remote first, then Phase 2 Python IPC, Phase 3 vision and Phase 4 voice/face/lid. The software-only robot should already be remotely controllable before computer vision is connected.
+**Build-order rule:** Implement the QR/Wi-Fi remote first, then Phase 2 Python IPC, Phase 3 vision, Phase 4 voice/lid and Phase 5 ESP32 hardware. The software-only robot should already be remotely controllable before computer vision is connected.
 
 ---
 
@@ -980,7 +1023,7 @@ Milestone A adds the shm **sink** to the Phase 2 detector (detection logic untou
  └──────────────────┘  └──────────────────────────┘
 ```
 
-C++ is the sole owner of FSM state. Python never writes `robot_state`, `controller_connected`, `lid_mode` or `face_mode`. C++ never writes `object_present`, `vision_heartbeat` or `audio_status`. Each field has one logical owner, and **all reads and writes are protected by the same short-lived process lock**.
+C++ is the sole owner of FSM state. Python never writes `robot_state`, `controller_connected` or `lid_mode`. The legacy `face_mode` field is reserved and always `0`. C++ never writes `object_present`, `vision_heartbeat` or `audio_status`. Each field has one logical owner, and **all reads and writes are protected by the same short-lived process lock**.
 
 ## 4. Chosen minimal IPC implementation
 
@@ -1014,8 +1057,8 @@ Changes from the originally drafted contract: `tts_*` fields are renamed `audio_
 | 32 | `audio_completed_id : uint32` | Audio Python | ID of latest finished/failed/canceled request |
 | 36 | `audio_status : uint32` | Audio Python | `0 idle`, `1 playing`, `2 done`, `3 error`, `4 canceled` |
 | 40 | `audio_cancel_id : uint32` | C++ | Set to the active request ID to cancel it |
-| 44 | `face_mode : uint32` | C++ | `0 neutral`, `1 angry`, `2 talking` |
-| 48 | `lid_mode : uint32` | C++ | `0 closed`, `1 open` (mock until Phase 5) |
+| 44 | `reserved_face : uint32` | C++ init | `0`; legacy `face_mode` is reserved because the face output is removed |
+| 48 | `lid_mode : uint32` | C++ | `0 closed`, `1 open`; mock through Phase 4, ESP32 servo in Phase 5 |
 | 52 | `reserved_0 : uint32` | C++ init | `0` (former `speech_text_length`) |
 | 56 | **`clip_id : uint32`** | C++ | Which clip to play, from `config/clips.csv` |
 | 60 | `reserved_1 : uint32` | C++ init | `0` |
@@ -1087,6 +1130,8 @@ Recordings are made once (phone/voice recorder produces mp3/mp4/m4a); the script
 ### Backend
 
 - **Default:** `aplay` (ALSA) playing WAV files — lowest latency on the Pi.
+- **Output device:** the demo uses a **USB speaker connected to the Raspberry Pi**. The ALSA device is configuration (`--device` or an equivalent setting), so playback does not silently go to HDMI or the headphone jack. The speaker model is TBD.
+- **Power:** a USB speaker plus the ESP32 may exceed the Pi's USB power budget; use a powered hub or a separate supply if brownout appears.
 - **Conversion:** `tools/convert_audio.py` converts recorded mp3/mp4/m4a from `assets/recordings/` to WAV in `assets/clips/` and updates `config/clips.csv` (see above); the service only plays WAV at runtime.
 - **Mock backend:** sleeps `duration_ms` — for speaker-free tests and CI.
 - Backend selection is configuration; the C++ FSM and contract do not change between backends.
@@ -1109,6 +1154,7 @@ Recordings are made once (phone/voice recorder produces mp3/mp4/m4a); the script
 | P3-R12 | The shuffle-bag invariants (no repeat before exhaustion, cancel-returns, error-consumes, explicit-ID-free) hold under a seeded RNG in unit tests. |
 | P3-R13 | Python refuses to start on a missing clip file or a manifest mismatch. |
 | P3-R14 | `tools/convert_audio.py` converts mp3/mp4/m4a recordings to 16-bit PCM mono 44.1 kHz WAV in `assets/clips/` and updates `config/clips.csv` (via `ffprobe`); it must fail cleanly with no partial manifest update when `ffmpeg` is missing or a file is unreadable. |
+| P3-R15 | The audio output device is configurable; the default demo route is the USB speaker on the Pi, not HDMI or the headphone jack. |
 
 ## 8. Development tasks
 
@@ -1140,15 +1186,16 @@ Recordings are made once (phone/voice recorder produces mp3/mp4/m4a); the script
 | P3-T12 | Cancel active clip, then let bag run | Canceled clip is playable again before exhaustion; error/timeout consumes its clip |
 | P3-T13 | Run `tools/convert_audio.py` on sample mp3/mp4 files | `assets/clips/` contains 16-bit PCM mono 44.1 kHz WAVs; `config/clips.csv` updated with correct durations; re-running keeps IDs stable |
 | P3-T14 | Run the converter without `ffmpeg`, or on a corrupt file | Clear error, non-zero exit; existing `config/clips.csv` unchanged |
+| P3-T15 | Unplug the USB speaker during playback | `audio_status=ERROR`; C++ cleans up and recovers through the timeout/error path |
 
 ## 10. Definition of done
 
-C++ and Python exchange detection flags and audio playback state successfully using one shared-memory contract. A slow or crashed Python process cannot block `RobotController::update()`. All P3 tests pass before adding the face service.
+C++ and Python exchange detection flags and audio playback state successfully using one shared-memory contract. A slow or crashed Python process cannot block `RobotController::update()`. All P3 tests pass before adding the lid animation phase.
 
 ## 11. Technical guardrails
 
 - This phase is **Linux-specific**. Windows simulation can keep using the Phase 1 console adapter.
-- Shared memory is local IPC; do not use it to communicate with STM32 or a remote phone.
+- Shared memory is local IPC; do not use it to communicate with the ESP32 or a remote phone.
 - `clip_id` must exist in the manifest on both sides; a missing clip is a startup error, not a runtime surprise.
 - Later enhancements (binary queues, message brokers, network controllers) are unnecessary for this toy demonstration.
 
@@ -1156,37 +1203,37 @@ C++ and Python exchange detection flags and audio playback state successfully us
 
 <!-- PHASE 4 -->
 
-# Phase 4 PRD — Face Animation and Lid Movement
+# Phase 4 PRD — Lid Movement (Expressive Output)
 
-**Phase goal:** Complete a software-only TrashTalk interaction: detect → stop → play clip → animate → cooldown → resume.
+**Phase goal:** Complete a software-only TrashTalk interaction: detect → stop → play clip → animate lid → cooldown → resume.
 
 **Prerequisites:** Phases 1–3 pass.  
-**Phase output:** Visible animated face, and C++-driven simulated lid commands synchronized with clip playback, fully integrated with the C++ FSM.
+**Phase output:** C++-driven lid commands synchronized with clip playback, fully integrated with the C++ FSM. Through Phase 4 the servo output is simulated; Phase 5 sends the same commands to the ESP32 servo.
 
 ## 1. User story
 
-> When TrashTalk sees a demo object in autonomous mode, I want it to stop, play a funny sarcastic clip, make an expressive face and shake its lid like a mouth, then stop all animations and continue patrolling after a cooldown.
+> When TrashTalk sees a demo object in autonomous mode, I want it to stop, play a funny sarcastic clip and move its lid like a talking mouth, then stop the animation and continue patrolling after a cooldown.
 
-The goal is **fun, synchronized interaction**. Perfect lip synchronization, realistic facial emotion and production-level polish are not requirements.
+The goal is **fun, synchronized interaction**. Perfect lip synchronization and production-level polish are not requirements. **The robot has no face or LCD display**; the lid is the only expressive output.
 
 ## 2. Functional scope
 
 ### Required
 
 - The mocking **audio path already exists from Phase 3**: C++ draws a clip from the shuffle bag and publishes `audio_request_id` + `clip_id`; `audio_service.py` plays it.
-- C++ enters `MOCKING`, commands simulated motors to STOP and starts the audio request.
-- Face rendering shows at least **NEUTRAL**, **ANGRY** and **TALKING** expressions.
-- While `audio_status=PLAYING`, the C++ main loop alternates simulated lid `OPEN`/`CLOSED` commands to create mouth-like motion.
-- Clip playback, face animation and lid simulation are **concurrent**, not executed as three sequential blocking tasks.
-- After playback completion/error/timeout, C++ commands lid CLOSED, face NEUTRAL, then enters COOLDOWN.
+- C++ enters `MOCKING`, commands motors to STOP and starts the audio request.
+- While `audio_status=PLAYING`, the C++ main loop alternates lid `OPEN`/`CLOSED` commands to create mouth-like motion.
+- Clip playback and lid animation are **concurrent**, not executed as two sequential blocking tasks.
+- After playback completion/error/timeout, C++ commands lid `CLOSED`, then enters `COOLDOWN`.
 - Controller takeover interrupts the mocking sequence, cancels the audio request and invalidates the old completion.
 - TELEOP may submit a manual `say recorded` (next bag clip) or `say <clip_id>` (explicit clip); an explicit ID **does not consume the bag**. Manual requests do not create a new autonomous object-detection event.
 
 ### Out of scope
 
 - Speech synthesis (TTS). Voice is entirely **pre-recorded clips** selected by the C++ shuffle bag.
-- Physical servo movement or final STM32 firmware; Phase 4 logs/state changes stand in for hardware outputs.
-- Real LCD wiring; face can be shown in a desktop preview/window and connected to a screen later.
+- **Face/LCD output: removed.** No `face_service.py`, no neutral/angry/talking face, no display window.
+- Physical servo movement is **Phase 5**; Phase 4 logs/states stand in for the ESP32 servo.
+- Final ESP32 bridge, motor driver integration and sonar telemetry are Phase 5.
 - Speech-to-text, natural conversation, cloud LMM/Gemini verification, dynamically generated insults.
 - Audio amplitude-based, phoneme-level or frame-perfect lip sync.
 
@@ -1196,21 +1243,19 @@ The goal is **fun, synchronized interaction**. Perfect lip synchronization, real
 C++ FSM (authoritative)
   │
   ├─ draw clip_id from shuffle bag (Phase 1/3 logic)
-  ├─ STOP mock motors
+  ├─ STOP motors
   ├─ increment audio_request_id; write clip_id          (Phase 3 contract)
-  ├─ face_mode = ANGRY / TALKING
-  ├─ periodically alternate lid_mode OPEN/CLOSED while playing
+  ├─ lid animator: alternate lid CLOSED/OPEN while playing
   │
   └─ shared-memory fields (Phase 3)
        ├── Python audio_service.py        (already working)
-       │     └─ aplay clip, updates audio_status + completed ID
-       └── Python face_service.py         (new in Phase 4)
-             └─ renders face from C++ face_mode
+       │     └─ aplay clip through the USB speaker, updates audio_status + completed ID
+       └── lid_mode (0 closed / 1 open)   (optional observer; C++ is authoritative)
 
-Playback completion/error/timeout → C++ FSM → lid CLOSED, face NEUTRAL → COOLDOWN
+Playback completion/error/timeout → C++ FSM → lid CLOSED → COOLDOWN
 ```
 
-**Key ownership:** Python handles face pixels (and clip playback from Phase 3); C++ decides **when** those actions begin/end and when the lid should move. The later STM32 interface will consume C++ lid/motor commands; Python should not directly write to servo hardware.
+**Key ownership:** Python handles clip playback only; C++ decides **when** playback and lid motion begin/end. In Phase 5 the serial bridge consumes C++ lid/motor commands and sends them to the ESP32; Python must not directly write to servo hardware.
 
 ## 4. Clip tone and content
 
@@ -1223,25 +1268,35 @@ Clips are recorded once and listed in `config/clips.csv` (Phase 3). Guidelines f
 - Avoid slurs or targeting people based on protected characteristics; the intended tone is silly, not abusive.
 - Keep each clip short (roughly 2–4 s) so the FSM cycle stays snappy; `duration_ms` in the manifest drives the per-clip timeout.
 
-## 5. Face service contract
+## 5. Lid servo contract
 
-- `face_service.py` reads `face_mode` from shared memory on the Phase 3 `ipc.py` helpers and renders:
-  - `NEUTRAL` — plain face
-  - `ANGRY` — angled brows / narrowed eyes
-  - `TALKING` — animated mouth shapes while audio is playing
-- Rendering is a desktop preview window (optional on the Pi display later); it must not block or crash the C++ FSM if the window cannot open.
-- Face reacts to `face_mode` only; it never infers behavior from `audio_status` on its own — C++ stays authoritative.
+The physical output is a single hobby servo on the ESP32 (GPIO32, 50 Hz, 500–2400 µs, command range 0–180°). The command range is not the mechanically safe range; the safe range must be calibrated on the real lid.
 
-## 6. Face and lid behavior
+| Symbol | Suggested value | Meaning |
+|---|---:|---|
+| `LID_CLOSED_DEG` | 20° | Resting/closed lid |
+| `LID_OPEN_DEG` | 80° | Fully open for a talking beat |
+| `LID_SPEAKING_TOGGLE_MS` | 300 ms | Toggle interval (250–400 ms) while `audio_status=PLAYING` |
 
-| Situation | Face | Lid | Mock motor |
-|---|---|---|---|
-| IDLE | NEUTRAL | CLOSED | PATROL (if safe) |
-| New object / enter MOCKING | ANGRY | CLOSED → OPEN | STOP |
-| Audio PLAYING | TALKING animation (e.g., alternate mouth shapes) | Toggle OPEN/CLOSED about every 250–400 ms | STOP |
-| DONE / ERROR / CANCELED | NEUTRAL | CLOSED | STOP during cleanup |
-| COOLDOWN | NEUTRAL | CLOSED | May resume mock patrol after cleanup according to FSM policy |
-| TELEOP | NEUTRAL unless speaking | CLOSED unless speaking | Manual command, subject to mock safety |
+Rules:
+
+- **`SPEAKING` is a behavior, not a persistent servo angle.** It means alternating `LID_CLOSED_DEG` and `LID_OPEN_DEG` every 250–400 ms while audio is playing.
+- Angles are configuration, not constants in the FSM. Clamp every command to the calibrated safe range; do not assume 0–180° is mechanically safe.
+- The ESP32 firmware starts the servo at **90°**. This may be neither CLOSED nor OPEN. The Phase 5 bridge must command `LID_CLOSED_DEG` as soon as the serial link is ready, or the firmware start angle must be changed.
+- The servo has **no position feedback and no firmware failsafe**. C++ tracks the last commanded angle; every exit from `MOCKING` or TELEOP speech explicitly sends `CLOSED`.
+- Lid updates are event/timer-driven (every 250–400 ms while speaking), not a 20 Hz command stream.
+- If the lid is mechanically blocked, do not repeatedly drive against the stop; log the condition and keep the FSM responsive.
+
+## 6. Lid behavior
+
+| Situation | Lid | Motor |
+|---|---|---|
+| IDLE | CLOSED | PATROL (if safe) |
+| New object / enter MOCKING | CLOSED → OPEN | STOP |
+| Audio PLAYING | Toggle OPEN/CLOSED about every 250–400 ms | STOP |
+| DONE / ERROR / CANCELED | CLOSED | STOP during cleanup |
+| COOLDOWN | CLOSED | STOP |
+| TELEOP | CLOSED unless speaking | Manual command, subject to front-sonar safety |
 
 The source proposal expects the robot to return to patrol after cooldown. To keep behavior unambiguous in this PRD, **motors remain STOP during COOLDOWN** and start patrolling when returning to `IDLE`.
 
@@ -1253,41 +1308,43 @@ The source proposal expects the robot to return to patrol after cooldown. To kee
 |---|---|
 | P4-R01 | Only one active audio request plays at a time. |
 | P4-R02 | Autonomous mocking always stops movement before requesting playback. |
-| P4-R03 | Face rendering must not block the C++ FSM or the audio service. |
-| P4-R04 | Face preview and lid output update during the same playback interval. |
-| P4-R05 | On completion, both outputs return to neutral/closed. |
+| P4-R03 | Lid animation must not block the C++ FSM or the audio service. |
+| P4-R04 | Lid output updates during the playback interval and only while `audio_status=PLAYING`. |
+| P4-R05 | On completion, the lid returns to CLOSED. |
 | P4-R06 | Error and timeout follow the same cleanup path as normal completion. |
-| P4-R07 | On controller takeover, cancel current playback if possible, neutralize face, close lid and ignore stale responses. |
+| P4-R07 | On controller takeover, cancel current playback if possible, close the lid and ignore stale responses. |
 | P4-R08 | An object remaining in the camera view cannot create repeated mocking while current playback or cooldown is active. |
 | P4-R09 | A new request has its own ID; outputs from prior requests cannot terminate the current one. |
 | P4-R10 | Lid toggling runs only while `audio_status=PLAYING`, driven by the C++ clock. |
 | P4-R11 | A manual TELEOP `say recorded` / `say <id>` uses the same worker and produces no automatic IDLE transition; an explicit ID does not consume the bag. |
+| P4-R12 | Lid angles are configurable and clamped to the calibrated safe range. |
+| P4-R13 | On startup and whenever the serial link becomes ready (Phase 5), the lid is commanded to CLOSED. |
 
 ## 8. Special case: manual speech in TELEOP
 
-For simple terminal teleoperation, accept `say recorded` (next clip from the bag) and `say <clip_id>` when TELEOP is active. C++ writes a new request ID + clip ID, then leaves the FSM in TELEOP. A `manual_speech_active` flag can drive face/lid animation without transitioning into autonomous MOCKING. If another `say` arrives before the first finishes, reject it with `BUSY` (simplest policy). C++ remains owner of manual motion commands; whether manual motion is allowed during speech is configurable. **Demo default: temporarily command STOP while manual speech is active.**
+For simple terminal teleoperation, accept `say recorded` (next clip from the bag) and `say <clip_id>` when TELEOP is active. C++ writes a new request ID + clip ID, then leaves the FSM in TELEOP. A `manual_speech_active` flag can drive lid animation without transitioning into autonomous MOCKING. If another `say` arrives before the first finishes, reject it with `BUSY` (simplest policy). C++ remains owner of manual motion commands; whether manual motion is allowed during speech is configurable. **Demo default: temporarily command STOP while manual speech is active.**
 
 The web controller (Phase 1.5A) can send the same high-level command to the C++ program through its existing API.
 
 ## 9. Fault and recovery cases
 
-- **Face window cannot open (headless):** Log clearly, continue FSM; face is optional, the mocking sequence is not.
 - **Audio device unavailable:** Phase 3 error path — `audio_status=ERROR`, mock backend can still demonstrate the full software flow.
-- **Python face worker crashes:** C++ keeps running; lid logic is unaffected.
-- **Controller connects mid-clip:** Cancel request and stop mock immediately; delayed `DONE` is ignored.
+- **USB speaker unplugged:** `aplay` exits non-zero; the worker publishes `ERROR`; C++ closes the lid and leaves MOCKING through the error/timeout path.
+- **Controller connects mid-clip:** Cancel request and stop immediately; delayed `DONE` is ignored; lid CLOSED.
 - **Vision keeps detecting the same item:** No new event until a debounced absence re-arms detection.
-- **Lid mock becomes stuck OPEN:** Every exit from MOCKING/TELEOP speech explicitly sends `CLOSED` (and logs it).
+- **Lid becomes stuck OPEN or blocked:** Every exit from MOCKING/TELEOP speech explicitly sends `CLOSED` and logs it. The servo has no feedback, so a blocked lid cannot be detected automatically.
+- **ESP32 resets during a mock (Phase 5):** The firmware starts at 90°; the bridge re-sends CLOSED and the current lid state when the link recovers.
 
 ## 10. End-to-end acceptance tests
 
 | Test | Procedure | Pass condition |
 |---|---|---|
 | P4-T01 | Put target in camera view during IDLE | C++ logs `IDLE → MOCKING` once and STOP |
-| P4-T02 | Allow valid playback to run | Clip is audible, face changes and lid output toggles during playback |
-| P4-T03 | Clip ends naturally | `audio_completed_id` matches; face neutral, lid closed, enters COOLDOWN |
+| P4-T02 | Allow valid playback to run | Clip is audible through the USB speaker and lid output toggles during playback |
+| P4-T03 | Clip ends naturally | `audio_completed_id` matches; lid closed; enters COOLDOWN |
 | P4-T04 | Keep target visible through cooldown | No automatic repeated clip |
 | P4-T05 | Remove then reintroduce target after cooldown | Exactly one new mocking sequence |
-| P4-T06 | Connect manual controller during playback | C++ enters TELEOP, cancels clip and outputs STOP/neutral/closed |
+| P4-T06 | Connect manual controller during playback | C++ enters TELEOP, cancels clip and outputs STOP/closed |
 | P4-T07 | Deliver old completion after cancel | Current TELEOP FSM remains unchanged |
 | P4-T08 | Kill audio process mid-playback | Per-clip timeout/error cleanup, no permanent MOCKING state |
 | P4-T09 | Remove audio device/use mock backend | Software-only integration still completes with predictable state transitions |
@@ -1295,15 +1352,17 @@ The web controller (Phase 1.5A) can send the same high-level command to the C++ 
 | P4-T11 | Submit `say <id>` then run autonomous mocks | Explicit ID did not consume the bag; bag order unaffected |
 | P4-T12 | Submit second `say` while one is active | The second is rejected as `BUSY` (no accidental overlap) |
 | P4-T13 | Simulate obstacle while mocking | C++ motor output stays STOP; no patrol motion during active playback |
+| P4-T14 | Set a narrow calibrated lid range and animate | Every commanded angle stays inside the range; no 0–180° assumption |
+| P4-T15 | Start the system, then take over and leave | Lid is CLOSED at startup and after every exit; no face process is required |
 
 ## 11. Demonstration script
 
 ```text
-1. Start C++ controller + vision/audio/face workers.
-2. Verify neutral face and IDLE mock patrol.
+1. Start C++ controller + vision/audio workers.
+2. Verify IDLE mock patrol and a closed lid.
 3. Place high-contrast demo object in the designated floor region.
-4. Observe stable detection, C++ STOP, sarcastic clip, talking face, lid toggle.
-5. Let playback finish: face returns neutral, lid closes, cooldown begins.
+4. Observe stable detection, C++ STOP, sarcastic clip and lid toggle.
+5. Let playback finish: lid closes, cooldown begins.
 6. Leave same object in place: confirm no repeated clip.
 7. Remove object; reintroduce after cooldown: confirm a new mock is possible.
 8. Connect TELEOP; use simulated directional commands and optional `say recorded`.
@@ -1311,13 +1370,43 @@ The web controller (Phase 1.5A) can send the same high-level command to the C++ 
 
 ## 12. Definition of done
 
-The complete software system runs end-to-end without STM32 wiring. Detection, C++ state transitions, pre-recorded audio playback, visual face and simulated lid animation work together. Repeated detection, canceled clips and service failures recover predictably. The project is now ready for a **separate hardware-integration phase**, which is **not covered by this PRD pack**.
+The complete software system runs end-to-end without ESP32 wiring. Detection, C++ state transitions, pre-recorded audio playback and simulated lid animation work together. Repeated detection, canceled clips and service failures recover predictably. The project is then ready for **Phase 5 hardware integration**, which sends the same lid/motor state to the ESP32 over USB serial.
 
 ## 13. Deliverables
 
-- `python/face_service.py` — face preview/window driven by shared state.
-- `python/audio_service.py` — from Phase 3, unchanged.
-- C++ update to publish lid/face state and handle timed lid toggling.
-- Configuration for backend, clip tone guidelines, face/lid update rate and cooldown.
-- `tests/demo_scenarios.md` with executed results from P4-T01 to P4-T13.
+- C++ lid animator driven by the FSM clock, with configurable CLOSED/OPEN angles and toggle interval.
+- C++ update to publish lid state (`lid_mode`) and handle timed lid toggling.
+- `python/audio_service.py` — from Phase 3, unchanged except the configurable ALSA device.
+- Configuration for audio backend/device, clip tone guidelines, lid angles, animation rate and cooldown.
+- `tests/demo_scenarios.md` with executed results from P4-T01 to P4-T15.
 - A short demo video or log showing the full interaction (produced by the student, not included in this PRD).
+
+---
+
+<!-- PHASE 5 -->
+
+# Phase 5 PRD — ESP32 Hardware Integration
+
+**Phase goal:** Replace the mocked hardware backend with the real ESP32 robot.
+
+The firmware source of truth lives in [`../TrashTalk_esp32/`](../TrashTalk_esp32/) and is documented in its `README.md`. This phase adds the Raspberry Pi side only: a serial-backed `HardwareIface` that translates C++ motor/lid commands into `AA 55` binary frames and parses telemetry.
+
+## Scope
+
+- L298N differential drive, one lid servo (GPIO32), HC-SR04 front sonar, MPU6050 IMU.
+- USB serial at 115200 baud, CRC16-CCITT, ~20 Hz telemetry.
+- Motor keepalive at most every 100 ms; the firmware must never be left without a fresh command.
+- Link loss or ESP32 reset: C++ publishes STOP and reports the link as unavailable; the ESP32 500 ms failsafe stops the motors. `0` means coast, not brake.
+- Servo has no feedback and no firmware failsafe. On link start and after every exit from MOCKING/TELEOP speech, send the calibrated CLOSED angle. The firmware starts at 90 degrees, so the bridge must correct it.
+- Invalid or stale sonar: do not authorize forward motion. The firmware currently repeats the last valid distance, so the bridge/protocol must expose validity.
+
+## Wiring and geometry
+
+Body: 40 cm long x 20 cm wide x 22 cm high. The front sonar is at the centre of the front face, 20 cm from the body centre and 10 cm from either side. Use a **25 cm** stop threshold (20 cm minimum) and resume patrol above **35 cm**. The robot is not safe to turn in place near walls: the worst-case front corner sweeps 41.2 cm when pivoting around the rear axle.
+
+## Acceptance
+
+- `./build/trashtalk --serial /dev/ttyUSB0` drives real motors and the lid from the FSM.
+- Unplugging USB or resetting the ESP32 stops the robot and recovers without a C++ crash.
+- Latency from C++ command to motor change is acceptable for the demo; no blocking serial read in `update()`.
+- The demo speaker remains a USB device on the Raspberry Pi; it is not wired to the ESP32.
