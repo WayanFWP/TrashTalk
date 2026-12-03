@@ -17,10 +17,10 @@
 - Accept `object 1` / `object 0` to simulate a debounced camera **level** (not one pulse per frame).
 - Trigger mocking **once** when a newly armed object first becomes present during `IDLE`.
 - Immediately command mock motors to STOP on entering `MOCKING`.
-- Print mock actions for speech, face and lid; no actual parallel Python execution yet.
-- Accept `tts_done` and `tts_error` simulated events. Both must lead to cleanup and `COOLDOWN`.
+- Print mock actions for speech and lid; no actual parallel Python execution yet. The robot has no face display.
+- Accept `tts_done` and `tts_error` simulated events (legacy names for clip-playback completion/failure). Both must lead to cleanup and `COOLDOWN`.
 - Use a steady-clock-based cooldown (default 5 seconds) before resuming `IDLE`.
-- Model a TTS timeout (default 12 seconds) so an event that never completes cannot trap the FSM.
+- Model a speech/clip timeout (default 12 seconds) so an event that never completes cannot trap the FSM.
 - Simulate front ultrasonic readings and a simple avoidance rule; no geometry-aware navigation.
 
 ## 3. Required states
@@ -47,8 +47,8 @@ enum class RobotState {
 | `forward`, `back`, `left`, `right`, `stop` | Manual motion request in TELEOP |
 | `object 1`, `object 0` | Stable object level observed / absent |
 | `distance <cm>` | Simulated front ultrasonic measurement |
-| `tts_done` | Current simulated TTS completes |
-| `tts_error` | Current simulated TTS fails |
+| `tts_done` | Current simulated speech/clip completes |
+| `tts_error` | Current simulated speech/clip fails |
 | `status` | Print state, latch, cooldown, speech ID and current motor command |
 | `quit` | Stop motors and exit |
 
@@ -61,12 +61,10 @@ Log lines resemble:
 [EVENT] object_present=1
 [STATE] IDLE -> MOCKING
 [MOTOR] STOP
-[TTS] request=1 mock phrase requested
-[FACE] ANGRY
+[AUDIO] request=1 mock clip requested
 [LID] SPEAKING (mock)
 [EVENT] tts_done request=1
 [LID] CLOSED
-[FACE] NEUTRAL
 [STATE] MOCKING -> COOLDOWN
 [STATE] COOLDOWN -> IDLE
 [MOTOR] PATROL (mock)
@@ -81,13 +79,14 @@ Log lines resemble:
 | P1-R03 | In `IDLE`, a **new** valid object appearance enters `MOCKING`; a continually present object must not trigger a second request. |
 | P1-R04 | The object event is latched. It is re-armed only after the object is marked absent; Phase 3 will introduce multi-frame absence debounce. |
 | P1-R05 | `MOCKING` always issues STOP before simulated speech and lid actions. |
-| P1-R06 | `tts_done`, `tts_error`, or speech timeout must close the lid, neutralize the face and enter `COOLDOWN`. |
+| P1-R06 | `tts_done`, `tts_error`, or speech timeout must close the lid and enter `COOLDOWN`. |
 | P1-R07 | Controller connection has priority over autonomous behavior; taking control during mocking cancels/invalidates the in-flight request and enters `TELEOP`. |
 | P1-R08 | Controller disconnect immediately issues STOP and returns to `IDLE`. |
-| P1-R09 | In TELEOP, a simulated obstacle closer than the configurable front threshold blocks `forward`. Other controls are demo-only; do not pretend the front sensor protects every direction. |
-| P1-R10 | In IDLE, an obstacle inside the threshold commands STOP and a short simulated turn, then attempts patrol again when clear. |
+| P1-R09 | In TELEOP, a simulated obstacle closer than the configurable front threshold (default **25 cm**; 20 cm minimum) blocks `forward`. Other controls are demo-only; the front sensor is at the front face centre and does not protect the sides or rear. |
+| P1-R10 | In IDLE, an obstacle inside the threshold commands STOP, waits ≈100 ms, turns 90° at low PWM for 600–800 ms, then retries patrol only after the distance clears **35 cm** (hysteresis). At most 3 turn attempts, then wait. |
 | P1-R11 | Mock speaking commands carry a monotonically increasing `request_id`; a late completion for an older request is ignored. |
 | P1-R12 | The FSM can be driven entirely from pre-recorded CLI event sequences for repeatable tests. |
+| P1-R13 | The avoidance turn is timer-driven. Do not re-issue a `TURN` command every 20 Hz update tick; one turn attempt runs for its configured duration or until stopped. |
 
 ## 6. Event and priority design
 
@@ -99,17 +98,17 @@ Inputs are processed in this order each `update()`:
 4. If in IDLE and eligible, consume **one** new object event.
 5. Otherwise continue current state behavior.
 
-**Suggested C++ responsibility split (not a mandated implementation):** `RobotController` owns FSM, `MockHardware` records motor/lid/face outputs, `InputAdapter` turns terminal lines into events, and `main` periodically calls `update()`.
+**Suggested C++ responsibility split (not a mandated implementation):** `RobotController` owns FSM, `MockHardware` records motor/lid outputs, `InputAdapter` turns terminal lines into events, and `main` periodically calls `update()`.
 
 ## 7. State-transition table
 
 | Current | Event / condition | Next | Required actions |
 |---|---|---|---|
 | START | Boot | IDLE | Reset outputs, print status |
-| IDLE | New armed object present + no controller + cooldown inactive | MOCKING | STOP motor, latch object, issue mock TTS request |
+| IDLE | New armed object present + no controller + cooldown inactive | MOCKING | STOP motor, latch object, issue mock speech request |
 | IDLE | Connect | TELEOP | STOP then accept manual commands |
 | TELEOP | Disconnect | IDLE | STOP, clear last manual motion |
-| MOCKING | TTS done/error/timeout | COOLDOWN | Close lid, neutral face, record cooldown start |
+| MOCKING | Speech done/error/timeout | COOLDOWN | Close lid, record cooldown start |
 | MOCKING | Connect | TELEOP | Cancel current mock, STOP, close lid, ignore late result |
 | COOLDOWN | Cooldown elapsed, no controller | IDLE | Resume patrol if safe |
 | COOLDOWN | Connect | TELEOP | STOP, cancel autonomous countdown decision |
@@ -128,6 +127,8 @@ No `MOCKING -> MOCKING` transition while the object remains present.
 - **P1-T08:** With `distance 5`, `forward` is rejected in TELEOP (using a configured threshold greater than 5 cm).
 - **P1-T09:** While object still present in TELEOP, no autonomous mocking occurs.
 - **P1-T10:** After `object 0`, then `object 1` following cooldown, one new mock is allowed.
+- **P1-T11:** With `distance 24`, `forward` is rejected in TELEOP; with `distance 26`, it is allowed (default threshold 25 cm).
+- **P1-T12:** In IDLE, `distance 20` produces one timed turn, not a continuous `TURN` every update; patrol resumes only after `distance 36` or more.
 
 ## 9. Definition of done
 
@@ -138,7 +139,7 @@ No `MOCKING -> MOCKING` transition while the object remains present.
 
 ## 10. Deferred to later phases
 
-Phase 2 supplies stable camera object levels through a standalone detector (first via a throwaway `--emit-console` console bridge, later via shared memory in Phase 3). Phase 3 replaces mock response events with shared-memory acknowledgments and plays pre-recorded clips by `clip_id`. Phase 4 supplies face preview and lid mock animation. UART, actual movement and physical safety belong to Phase 5 or later.
+Phase 2 supplies stable camera object levels through a standalone detector (first via a throwaway `--emit-console` console bridge, later via shared memory in Phase 3). Phase 3 replaces mock response events with shared-memory acknowledgments and plays pre-recorded clips by `clip_id`. Phase 4 supplies lid animation with a simulated servo output. Real movement, the lid servo and sonar belong to Phase 5, implemented by the ESP32 over USB serial. No face/LCD output is part of the plan.
 
 ## 11. Addendum — clip shuffle bag (C++, built on this phase's codebase)
 
