@@ -47,6 +47,28 @@ the config; without it the mock hardware remains active. `--config <path>`
 defaults to `config/robot_settings.json`; a missing default file falls back to
 built-in defaults, but an explicitly named missing or malformed file is fatal.
 
+## One-command demo
+
+`tools/demo.sh` supervises the C++ FSM/web/shm owner plus the Python vision
+and audio workers. It starts everything, keeps the robot idle/patrolling until
+a phone connects, and stops every child on exit or Ctrl+C:
+
+```sh
+./tools/demo.sh                 # web + vision + audio; ESP32 if /dev/ttyUSB0 exists
+SERIAL=/dev/ttyACM0 ./tools/demo.sh
+./tools/demo.sh --mock --mock-audio --clip tests/vision_data/target_floor.mp4
+./tools/demo.sh --no-web --no-vision --no-audio   # FSM + shm only
+./tools/demo.sh --check         # print resolved commands without starting
+```
+
+Defaults: web on port 8080, camera input, preview off (headless-safe), and the
+ESP32 bridge only when the serial device exists. `--help` lists `--clip`,
+`--camera`, `--port`, `--serial`, `--config`, and the `--no-*`/`--mock`
+switches. For a USB speaker, set `AUDIO_DEVICE=plughw:1,0 ./tools/demo.sh`.
+
+The Python services remain separate processes; the launcher only supervises
+them. The bare `./build/trashtalk` command still means the Phase 1 console.
+
 ## Calibration (`--calibrate`)
 
 Tune the real robot without recompiling or running the autonomous FSM. The

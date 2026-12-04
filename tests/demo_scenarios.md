@@ -29,6 +29,7 @@ items remain hardware-pending.
 | `P4-SAY-LOCK` | PASS (unit) | `fsm_tests` (`P4-SAY-LOCK`, `P4-SAY-LOCK-CFG`): manual speech stops and blocks motion by default, and the config override still issues the initial STOP |
 | `P5-LINK-CLOSED` | PASS (unit) | `fsm_tests` (`P5-LINK-CLOSED`): pty telemetry link-up sends `lid_closed_deg` after a prior `OPEN`; baud map and 80° default verified |
 | `CFG01` | PASS (unit) | `fsm_tests` (`CFG01`): comment-tolerant load, bounds validation, key update, atomic save/reload |
+| `DEMO-LAUNCHER` | PASS (software) | `tools/demo.sh --check` resolves C++/vision/audio commands; mock + recorded-clip run reached `IDLE -> MOCKING -> COOLDOWN`; web startup and Ctrl+C cleanup verified |
 
 ## Additional verified suites
 
