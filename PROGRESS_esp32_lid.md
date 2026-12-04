@@ -3,9 +3,10 @@
 > Tulis ulang file ini setiap kali berhenti. Anggap konteks hilang: semua yang
 > dibutuhkan untuk lanjut harus ada di sini.
 
-**Snapshot:** 2026-12-04 · branch `feat/esp32-lid-hardware` · HEAD `32420d0`
-**Status:** implementasi + test SELESAI dan sudah di-commit. Hardware fisik
-belum diuji; `config/vision_settings.json` sengaja tidak di-commit.
+**Snapshot:** 2026-12-04 · branch `feat/esp32-lid-hardware` · HEAD `33ebda6`
+**Status:** implementasi + test + demo launcher SELESAI dan sudah di-commit.
+Hardware fisik belum diuji; `config/vision_settings.json` sengaja tidak
+di-commit.
 
 ---
 
@@ -27,6 +28,7 @@ link-up CLOSED. Sisa: push branch dan uji hardware.
 |---|---|
 | `6a27e82` | `feat: add robot config, calibration mode, and link hardening` |
 | `32420d0` | `test: cover config, calibration link, speech lock, and teleop hysteresis` |
+| `33ebda6` | `feat: add one-command demo launcher` |
 
 Commit sebelumnya: `0203e4f`, `53a7006`, `fa48441`, `26165b3`, `09d51e7`.
 
@@ -48,12 +50,14 @@ Commit sebelumnya: `0203e4f`, `53a7006`, `fa48441`, `26165b3`, `09d51e7`.
 | config | `include/robot_config.hpp`, `src/robot_config.cpp`, `config/robot_settings.json` | loader JSON toleran komentar (`//`, `#`), validasi bounds, update per key, save atomik, tolak trailing content; `RobotSettings{controller,serial,bridge}` |
 | wiring | `src/main.cpp`, `CMakeLists.txt` | `--config <path>` (default `config/robot_settings.json`), `--serial <dev>`, `--calibrate`, `SetEventSink`→`robot.Post`, `hw.Tick()` tiap loop |
 | calibration | `src/main.cpp` | `show`, `set <key> <val>`, `lid closed|open|<deg>`, `turn_test [ms]`, `pulse <l> <r> <ms>`, `stop`, `sonar`/`status`, `save [path]`, `quit` |
+| demo | `tools/demo.sh` | satu perintah: C++ (`--web --shm`, ESP32 bila ada) + vision + audio, trap cleanup, FIFO stdin agar tidak EOF saat background, opsi `--mock`, `--mock-audio`, `--clip`, `--no-web`, `--check` |
 | test | `tests/fsm_tests.cpp` | 28 check: FSM, hysteresis, lid, shuffle, protocol, link-up pty, session, say lock, config round-trip |
-| docs | `README.md`, `tests/demo_scenarios.md` | config/calibration, build dengan `robot_config.cpp`, status test |
+| docs | `README.md`, `tests/demo_scenarios.md` | config/calibration, build dengan `robot_config.cpp`, one-command demo, status test |
 
 **Verifikasi terakhir:** build g++ bersih (0 warning), `fsm_tests` = **28 PASS,
 0 failure**, `ipc_smoke_test.py` = **11 PASS, 0 failure**, smoke `--calibrate`
-lulus (mock: lid/status/set/save/quit).
+lulus (mock: lid/status/set/save/quit), dan `tools/demo.sh` lulus smoke
+(`--check`, web startup, clip `IDLE -> MOCKING -> COOLDOWN`, cleanup).
 
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o /tmp/opencode/trashtalk \
@@ -72,9 +76,9 @@ TRASHTALK_BIN=/tmp/opencode/trashtalk python3 tests/ipc_smoke_test.py
 
 ## 4. Sisa pekerjaan (urut)
 
-1. Push `feat/esp32-lid-hardware` ke origin.
-2. (Butuh hardware) uji `--serial /dev/ttyUSB0`, `--calibrate` di lantai nyata,
-   dan `aplay -D plughw:1,0`.
+1. Push `feat/esp32-lid-hardware` ke origin (commit handoff ini ikut).
+2. (Butuh hardware) uji `./tools/demo.sh` dengan ESP32 nyata, `--calibrate` di
+   lantai nyata, dan `AUDIO_DEVICE=plughw:1,0 ./tools/demo.sh`.
 3. (Opsional) build via CMake — `cmake` belum terpasang di mesin ini.
 4. Kalibrasi sudut lid nyata; default masih placeholder (closed 20°, open 80°).
 
