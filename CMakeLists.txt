@@ -15,6 +15,7 @@ add_executable(trashtalk
     src/web_server.cpp
     src/controller_session.cpp
     src/shared_memory.cpp
+    src/robot_config.cpp
 )
 target_include_directories(trashtalk PRIVATE include)
 target_link_libraries(trashtalk PRIVATE Threads::Threads)
@@ -26,6 +27,7 @@ add_executable(fsm_tests
     src/serial_hardware.cpp
     src/controller_session.cpp
     src/shared_memory.cpp
+    src/robot_config.cpp
 )
 target_include_directories(fsm_tests PRIVATE include)
 target_link_libraries(fsm_tests PRIVATE Threads::Threads)

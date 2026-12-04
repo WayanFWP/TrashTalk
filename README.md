@@ -23,10 +23,11 @@ Requires g++ (C++17) and, for the Python services, the project venv at
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/trashtalk \
     src/main.cpp src/robot_controller.cpp src/mock_hardware.cpp \
     src/serial_hardware.cpp src/web_server.cpp src/controller_session.cpp \
-    src/shared_memory.cpp
+    src/shared_memory.cpp src/robot_config.cpp
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
     tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp \
-    src/serial_hardware.cpp src/controller_session.cpp src/shared_memory.cpp
+    src/serial_hardware.cpp src/controller_session.cpp src/shared_memory.cpp \
+    src/robot_config.cpp
 ```
 
 ## Run
@@ -36,8 +37,36 @@ g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
 ./build/trashtalk --web --port 8080 # Phase 1.5A web remote + FSM (same robot)
 ./build/trashtalk --shm             # Phase 3 integration over shared memory
 ./build/trashtalk --shm --serial /dev/ttyUSB0  # real ESP32 + vision + audio
+./build/trashtalk --config config/robot_settings.json  # explicit runtime config
+./build/trashtalk --serial /dev/ttyUSB0 --calibrate    # servo/motor calibration
 ./build/fsm_tests                   # P1/P4 FSM + P3 shuffle-bag/timeout tests
 ```
+
+`--serial <dev>` selects the ESP32 bridge and overrides `serial.device` from
+the config; without it the mock hardware remains active. `--config <path>`
+defaults to `config/robot_settings.json`; a missing default file falls back to
+built-in defaults, but an explicitly named missing or malformed file is fatal.
+
+## Calibration (`--calibrate`)
+
+Tune the real robot without recompiling or running the autonomous FSM. The
+mode keeps motors stopped except for explicit test pulses and accepts:
+
+```text
+show                     print current settings
+set <key> <value>        update a validated setting (e.g. set lid_open_deg 75)
+lid closed|open|<deg>    command the servo, clamped to the safe range
+turn_test [ms]           timed turn pulse (default turn_duration_ms)
+pulse <left> <right> <ms> timed motor pulse (-255..255, 50..3000 ms)
+stop                     stop motors immediately
+sonar | status           show link, distance, lid, and motor state
+save [path]              persist settings (default config/robot_settings.json)
+quit                     stop motors, close lid, exit
+```
+
+`config/robot_settings.json` is comment-tolerant JSON (`//` and `#`) covering
+the controller, serial bridge, and lid calibration constants. `save` rewrites
+the file atomically and drops comments.
 
 Commands: `connect` `disconnect` `forward/back/left/right/stop` `object 1|0`
 `distance <cm>` `tts_done [<id>]` `tts_error [<id>]` `say <clip_id>|recorded`
@@ -72,9 +101,10 @@ The face/LCD output is removed; the lid is the only expressive output.
   CLOSED.
 - `lid_mode` in shm is `0` CLOSED / `1` OPEN. Offset 44 (the legacy `face_mode`)
   stays reserved and is always 0; the block version remains 1.
-- Calibrate `SerialConfig::lid_closed_deg` (default 20), `lid_open_deg`
-  (default 90) and the safe range (0–120) on the real lid. The firmware boot
-  angle of 90° is corrected by the bridge on every link-up.
+- Calibrate `serial.lid_closed_deg` (default 20), `serial.lid_open_deg`
+  (default 80) and the safe range (default 0–120) in
+  `config/robot_settings.json`. The firmware boot angle of 90° is corrected by
+  the bridge on every link-up, even after a previous `OPEN` command.
 
 ## Web remote (Phase 1.5A)
 
@@ -189,3 +219,8 @@ The Pi-side `Esp32Hardware` bridge is selected with `--serial <dev>`
 (`MockHardware` remains the default when `--serial` is omitted). Do not run
 `robot_teleop.c` and the C++ bridge on the same serial port. Speaker: USB
 speaker plugged into the Raspberry Pi (not the ESP32).
+
+Use `--serial <dev> --calibrate` to verify the link, tune lid angles, and
+measure one timed turn on the real floor. `turn_test` uses
+`turn_duration_ms`; `pulse` accepts signed duties so both motor directions can
+be checked.

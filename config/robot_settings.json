@@ -1,0 +1,34 @@
+// TrashTalk robot calibration and runtime settings (FSM, ESP32 serial, IPC).
+// Loaded by build/trashtalk (--config path); edit manually or tune with --calibrate.
+{
+  "controller": {
+    "obstacle_threshold_cm": 25,
+    "resume_clear_cm": 35,
+    "avoid_pause_ms": 100,
+    "turn_duration_ms": 700,
+    "max_turn_attempts": 3,
+    "cooldown_s": 5,
+    "tts_timeout_s": 12,
+    "lid_toggle_ms": 300,
+    "allow_motion_during_manual_speech": false
+  },
+  "serial": {
+    "device": "/dev/ttyUSB0",
+    "baud": 115200,
+    "drive_speed": 150,
+    "turn_speed": 110,
+    "patrol_speed": 110,
+    "lid_closed_deg": 20,
+    "lid_open_deg": 80,
+    "lid_safe_min_deg": 0,
+    "lid_safe_max_deg": 120,
+    "keepalive_ms": 100,
+    "link_timeout_ms": 300,
+    "reopen_interval_ms": 1000
+  },
+  "bridge": {
+    "vision_stale_ms": 2000,
+    "default_speech_timeout_ms": 12000,
+    "manual_lid_toggle_ms": 300
+  }
+}

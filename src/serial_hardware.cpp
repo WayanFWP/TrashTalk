@@ -1,6 +1,7 @@
 #include "serial_hardware.hpp"
 
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -15,13 +16,46 @@ void Log(const std::string& line) {
     std::cout << line << std::endl;
 }
 
+// tcdrain() has no timeout. Only flush a small queue so shutdown cannot hang
+// when the ESP32 stops reading; a larger backlog is left to close().
+bool OutputQueueIsSmall(int fd) {
+    int queued = 0;
+    if (::ioctl(fd, TIOCOUTQ, &queued) != 0) return false;
+    return queued <= 1024;
+}
+
 int ClampDuty(int v) {
     if (v > 255) return 255;
     if (v < -255) return -255;
     return v;
 }
 
+bool MapBaud(int baud, speed_t& out) {
+    switch (baud) {
+        case 9600: out = B9600; return true;
+        case 19200: out = B19200; return true;
+        case 38400: out = B38400; return true;
+        case 57600: out = B57600; return true;
+        case 115200: out = B115200; return true;
+#ifdef B230400
+        case 230400: out = B230400; return true;
+#endif
+#ifdef B460800
+        case 460800: out = B460800; return true;
+#endif
+#ifdef B921600
+        case 921600: out = B921600; return true;
+#endif
+        default: return false;
+    }
+}
+
 }  // namespace
+
+bool IsSupportedSerialBaud(int baud) {
+    speed_t unused = B115200;
+    return MapBaud(baud, unused);
+}
 
 Esp32Hardware::Esp32Hardware(SerialConfig cfg) : cfg_(std::move(cfg)) {
     if (!OpenPort()) {
@@ -37,10 +71,12 @@ Esp32Hardware::~Esp32Hardware() {
     if (fd_ < 0) return;
     // Best effort at shutdown: motors stopped, lid left CLOSED. The firmware
     // failsafe also stops motors 500 ms after our last frame.
+    const bool was_up = link_up_;
     SendStop();
     const esp32::CmdServoPayload servo{
         static_cast<std::uint8_t>(ClampLid(cfg_.lid_closed_deg))};
     WriteFrame(esp32::kCmdServo, &servo, sizeof(servo));
+    if (was_up && fd_ >= 0 && OutputQueueIsSmall(fd_)) ::tcdrain(fd_);
     if (fd_ >= 0) {
         ::close(fd_);
         fd_ = -1;
@@ -70,7 +106,15 @@ bool Esp32Hardware::OpenPort() {
 #endif
     tio.c_cc[VMIN] = 0;
     tio.c_cc[VTIME] = 0;
-    if (cfsetispeed(&tio, B115200) != 0 || cfsetospeed(&tio, B115200) != 0 ||
+    speed_t speed = B115200;
+    if (!MapBaud(cfg_.baud, speed)) {
+        Log("[SERIAL] unsupported baud " + std::to_string(cfg_.baud) +
+            " for " + cfg_.device);
+        errno = EINVAL;
+        ::close(fd);
+        return false;
+    }
+    if (cfsetispeed(&tio, speed) != 0 || cfsetospeed(&tio, speed) != 0 ||
         tcsetattr(fd, TCSANOW, &tio) != 0) {
         ::close(fd);
         return false;
@@ -162,7 +206,8 @@ void Esp32Hardware::SetLinkUp() {
     link_up_ = true;
     next_keepalive_ = std::chrono::steady_clock::now() + cfg_.keepalive;
     Log("[SERIAL] link up " + cfg_.device + " (ESP32 telemetry)");
-    // Firmware boots the servo at 90 deg, which may be neither CLOSED nor OPEN.
+    // Firmware boots the servo at 90 deg; always establish CLOSED on link-up.
+    lid_ = LidMode::kClosed;
     SendServo();
     SendMotor();
 }
@@ -194,7 +239,12 @@ void Esp32Hardware::SendStop() {
 void Esp32Hardware::SendMotor() {
     int left = 0;
     int right = 0;
-    Speeds(motion_, left, right);
+    if (cal_motor_override_) {
+        left = cal_left_;
+        right = cal_right_;
+    } else {
+        Speeds(motion_, left, right);
+    }
     const esp32::CmdMotorPayload payload{
         static_cast<std::int16_t>(ClampDuty(left)),
         static_cast<std::int16_t>(ClampDuty(right))};
@@ -208,6 +258,7 @@ void Esp32Hardware::SendServo() {
 }
 
 void Esp32Hardware::SetMotion(MotionCommand m) {
+    cal_motor_override_ = false;
     motion_ = m;
     if (link_up_) SendMotor();
 }
@@ -215,6 +266,36 @@ void Esp32Hardware::SetMotion(MotionCommand m) {
 void Esp32Hardware::SetLid(LidMode l) {
     lid_ = l;
     if (link_up_) SendServo();
+}
+
+void Esp32Hardware::UpdateConfig(const SerialConfig& cfg) {
+    // A calibration `set device/baud` must take effect without a restart.
+    if (cfg.device != cfg_.device || cfg.baud != cfg_.baud) {
+        if (fd_ >= 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+        link_up_ = false;
+        open_failure_logged_ = false;
+        next_open_ = std::chrono::steady_clock::now();
+    }
+    cfg_ = cfg;
+}
+
+void Esp32Hardware::SendCalibrationServo(int deg) {
+    const int clamped = ClampLid(deg);
+    if (link_up_) {
+        const esp32::CmdServoPayload payload{static_cast<std::uint8_t>(clamped)};
+        WriteFrame(esp32::kCmdServo, &payload, sizeof(payload));
+    }
+}
+
+void Esp32Hardware::SendCalibrationMotor(int left, int right) {
+    cal_left_ = ClampDuty(left);
+    cal_right_ = ClampDuty(right);
+    cal_motor_override_ = (cal_left_ != 0 || cal_right_ != 0);
+    if (!cal_motor_override_) motion_ = MotionCommand::kStop;
+    if (link_up_) SendMotor();
 }
 
 void Esp32Hardware::Speeds(MotionCommand m, int& left, int& right) const {

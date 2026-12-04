@@ -28,6 +28,7 @@ struct ControllerConfig {
     std::chrono::milliseconds turn_duration{700};   // one 90-degree attempt (600-800)
     int max_turn_attempts{3};                       // then wait for a clear reading
     std::chrono::milliseconds lid_toggle{300};      // speaking toggle (250-400 ms)
+    bool allow_motion_during_manual_speech{false};  // Phase 4 §8 demo default: STOP
 };
 
 class RobotController {
@@ -54,6 +55,10 @@ public:
     // Monotonic request id from the same session counter (manual `say`);
     // ids are never reused within a session (P3-R03).
     std::uint32_t NextRequestId();
+
+    // Phase 4 §8: track whether manual `say` playback is active in TELEOP.
+    void SetManualSpeechActive(bool active);
+    bool manual_speech_active() const;
 
 private:
     enum class AvoidPhase : std::uint8_t { kIdle, kPause, kTurn };
@@ -89,6 +94,7 @@ private:
     int turn_attempts_{0};
 
     bool audio_playing_{false};             // lid may animate only while true
+    bool manual_speech_active_{false};      // manual say active in TELEOP
     TimePoint next_lid_toggle_{};
 };
 

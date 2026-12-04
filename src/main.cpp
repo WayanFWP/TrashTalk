@@ -17,8 +17,10 @@
 #include <sys/select.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -26,6 +28,7 @@
 #include <vector>
 
 #include "controller_session.hpp"
+#include "robot_config.hpp"
 #include "robot_controller.hpp"
 #include "serial_hardware.hpp"
 #include "shared_memory.hpp"
@@ -190,34 +193,270 @@ void PrintPairUrls(const std::string& token, int port) {
 #endif
 }
 
+bool ParseIntArg(const std::string& s, int& out) {
+    if (s.empty()) return false;
+    try {
+        std::size_t idx = 0;
+        const int v = std::stoi(s, &idx, 10);
+        if (idx != s.size()) return false;
+        out = v;
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+void PrintCalibrateHelp() {
+    std::cout
+        << "[CAL] commands:\n"
+        << "  show                     print current calibration settings\n"
+        << "  set <key> <value>        update a parameter (e.g. set lid_open_deg 75)\n"
+        << "  lid closed|open|<deg>    command lid servo (clamped to safe range)\n"
+        << "  turn_test [ms]           timed avoidance turn pulse (default turn_duration_ms)\n"
+        << "  pulse <left> <right> <ms> timed motor pulse (-255..255, <= 3000 ms)\n"
+        << "  stop                     stop motors immediately\n"
+        << "  sonar | status           show link status, sonar distance, lid state\n"
+        << "  save [path]              save settings to config JSON\n"
+        << "  quit                     stop motors, close lid, and exit"
+        << std::endl;
+}
+
+int RunCalibrationMode(trashtalk::RobotSettings& settings,
+                       const std::string& config_path,
+                       trashtalk::HardwareIface& hw,
+                       trashtalk::Esp32Hardware* esp) {
+    std::cout << "[CAL] calibration mode active (FSM patrol/mocking disabled)"
+              << std::endl;
+    PrintCalibrateHelp();
+    hw.SetMotion(MotionCommand::kStop);
+    hw.SetLid(trashtalk::LidMode::kClosed);
+    if (!esp) {
+        std::cout << "[CAL] no --serial: mock hardware, motor/lid commands are "
+                     "only logged"
+                  << std::endl;
+    }
+
+    int last_servo_deg = -1;
+    bool pulse_active = false;
+    std::chrono::steady_clock::time_point pulse_deadline{};
+    auto stop_pulse = [&] {
+        if (pulse_active) {
+            pulse_active = false;
+            hw.SetMotion(MotionCommand::kStop);
+            std::cout << "[CAL] pulse complete -> STOP" << std::endl;
+        }
+    };
+
+    std::string pending;
+    char buf[512];
+    bool running = true;
+    while (running) {
+        hw.Tick();
+        if (pulse_active && std::chrono::steady_clock::now() >= pulse_deadline) {
+            stop_pulse();
+        }
+
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(STDIN_FILENO, &fds);
+        timeval tv{};
+        tv.tv_usec = 50 * 1000;
+        select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv);
+        if (!FD_ISSET(STDIN_FILENO, &fds)) continue;
+
+        const ssize_t n = read(STDIN_FILENO, buf, sizeof(buf) - 1);
+        if (n <= 0) break;
+        pending.append(buf, static_cast<std::size_t>(n));
+
+        std::size_t pos;
+        while (running && (pos = pending.find('\n')) != std::string::npos) {
+            std::string line = pending.substr(0, pos);
+            pending.erase(0, pos + 1);
+            if (line.empty()) continue;
+
+            std::istringstream in(line);
+            std::string cmd;
+            in >> cmd;
+            if (cmd == "help" || cmd == "?") {
+                PrintCalibrateHelp();
+            } else if (cmd == "show") {
+                std::cout << trashtalk::FormatRobotSettings(settings) << std::endl;
+            } else if (cmd == "sonar" || cmd == "status") {
+                const int servo_deg =
+                    last_servo_deg >= 0
+                        ? last_servo_deg
+                        : trashtalk::ClampLidAngle(
+                              hw.last_lid() == trashtalk::LidMode::kClosed
+                                  ? settings.serial.lid_closed_deg
+                                  : settings.serial.lid_open_deg,
+                              settings.serial);
+                std::cout << "[CAL] link="
+                          << (esp ? (esp->link_up() ? "UP" : "DOWN") : "MOCK")
+                          << " dist_cm=" << (esp ? esp->last_distance_cm() : -1)
+                          << " lid=" << trashtalk::LidName(hw.last_lid())
+                          << " servo=" << servo_deg << "deg"
+                          << " motor=" << trashtalk::MotionName(hw.last_motion())
+                          << std::endl;
+            } else if (cmd == "set") {
+                std::string key, val, err;
+                in >> key >> val;
+                if (key.empty() || val.empty()) {
+                    std::cout << "[CAL] usage: set <key> <value>" << std::endl;
+                } else if (!trashtalk::SetRobotSettingByKey(settings, key, val, err)) {
+                    std::cout << "[CAL] ERROR: " << err << std::endl;
+                } else {
+                    if (esp) esp->UpdateConfig(settings.serial);
+                    std::cout << "[CAL] set " << key << "=" << val << std::endl;
+                }
+            } else if (cmd == "lid") {
+                std::string arg;
+                in >> arg;
+                int deg = 0;
+                if (arg == "closed") {
+                    hw.SetLid(trashtalk::LidMode::kClosed);
+                    last_servo_deg = trashtalk::ClampLidAngle(
+                        settings.serial.lid_closed_deg, settings.serial);
+                    std::cout << "[CAL] lid CLOSED (" << last_servo_deg << " deg)"
+                              << std::endl;
+                } else if (arg == "open") {
+                    hw.SetLid(trashtalk::LidMode::kOpen);
+                    last_servo_deg = trashtalk::ClampLidAngle(
+                        settings.serial.lid_open_deg, settings.serial);
+                    std::cout << "[CAL] lid OPEN (" << last_servo_deg << " deg)"
+                              << std::endl;
+                } else if (ParseIntArg(arg, deg)) {
+                    const int clamped = trashtalk::ClampLidAngle(deg, settings.serial);
+                    if (esp) esp->SendCalibrationServo(clamped);
+                    last_servo_deg = clamped;
+                    std::cout << "[CAL] servo=" << clamped << " deg" << std::endl;
+                } else {
+                    std::cout << "[CAL] usage: lid closed|open|<deg>" << std::endl;
+                }
+            } else if (cmd == "turn_test") {
+                std::string ms_s;
+                in >> ms_s;
+                int ms = static_cast<int>(settings.controller.turn_duration.count());
+                if (!ms_s.empty() && !ParseIntArg(ms_s, ms)) {
+                    std::cout << "[CAL] usage: turn_test [ms]" << std::endl;
+                    continue;
+                }
+                if (ms < 50 || ms > 3000) {
+                    std::cout << "[CAL] duration must be 50..3000 ms" << std::endl;
+                    continue;
+                }
+                if (esp) esp->SendCalibrationMotor(settings.serial.turn_speed,
+                                                   -settings.serial.turn_speed);
+                else hw.SetMotion(MotionCommand::kTurn);
+                pulse_active = true;
+                pulse_deadline = std::chrono::steady_clock::now() +
+                                 std::chrono::milliseconds(ms);
+                std::cout << "[CAL] turn_test speed=" << settings.serial.turn_speed
+                          << " duration=" << ms << " ms" << std::endl;
+            } else if (cmd == "pulse") {
+                int l = 0, r = 0, ms = 0;
+                if (!(in >> l >> r >> ms) || ms < 50 || ms > 3000) {
+                    std::cout << "[CAL] usage: pulse <-255..255> <-255..255> <50..3000>"
+                              << std::endl;
+                    continue;
+                }
+                if (esp) esp->SendCalibrationMotor(l, r);
+                else hw.SetMotion(l == 0 && r == 0 ? MotionCommand::kStop
+                                                   : MotionCommand::kForward);
+                pulse_active = true;
+                pulse_deadline = std::chrono::steady_clock::now() +
+                                 std::chrono::milliseconds(ms);
+                std::cout << "[CAL] pulse L=" << l << " R=" << r
+                          << " duration=" << ms << " ms" << std::endl;
+            } else if (cmd == "stop") {
+                pulse_active = false;
+                hw.SetMotion(MotionCommand::kStop);
+                std::cout << "[CAL] STOP" << std::endl;
+            } else if (cmd == "save") {
+                std::string target;
+                in >> target;
+                const std::string out_path = target.empty() ? config_path : target;
+                std::string err;
+                if (trashtalk::SaveRobotSettings(out_path, settings, err)) {
+                    std::cout << "[CAL] saved " << out_path << std::endl;
+                } else {
+                    std::cout << "[CAL] save failed: " << err << std::endl;
+                }
+            } else if (cmd == "quit") {
+                running = false;
+            } else {
+                std::cout << "[CAL] unknown command: " << cmd << " (try 'help')"
+                          << std::endl;
+            }
+        }
+    }
+
+    hw.SetMotion(MotionCommand::kStop);
+    hw.SetLid(trashtalk::LidMode::kClosed);
+    std::cout << "[CAL] exited" << std::endl;
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     bool web_mode = false;
     bool shm_mode = false;
+    bool calibrate_mode = false;
+    bool explicit_config = false;
     int port = 8080;
     std::string serial_device;
+    std::string config_path = "config/robot_settings.json";
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--web") web_mode = true;
         else if (std::string(argv[i]) == "--shm") shm_mode = true;
+        else if (std::string(argv[i]) == "--calibrate") calibrate_mode = true;
         else if (i + 1 < argc && std::string(argv[i]) == "--port") port = std::stoi(argv[++i]);
         else if (i + 1 < argc && std::string(argv[i]) == "--serial")
             serial_device = argv[++i];
+        else if (i + 1 < argc && std::string(argv[i]) == "--config") {
+            config_path = argv[++i];
+            explicit_config = true;
+        }
     }
+
+    trashtalk::RobotSettings settings;
+    {
+        std::ifstream probe(config_path);
+        const bool exists = probe.good();
+        probe.close();
+        if (exists) {
+            std::string cfg_err;
+            if (!trashtalk::LoadRobotSettings(config_path, settings, cfg_err)) {
+                std::cerr << "[CONFIG] FATAL: " << cfg_err << std::endl;
+                return 1;
+            }
+            std::cout << "[CONFIG] loaded " << config_path << std::endl;
+        } else if (explicit_config) {
+            std::cerr << "[CONFIG] FATAL: missing config file " << config_path
+                      << std::endl;
+            return 1;
+        } else {
+            std::cout << "[CONFIG] " << config_path
+                      << " not found; using built-in defaults" << std::endl;
+        }
+    }
+    if (!serial_device.empty()) settings.serial.device = serial_device;
 
     // Phase 1..4 default to mock hardware; --serial swaps in the ESP32 bridge.
     // The bridge object is declared before the controller so it outlives it.
     trashtalk::MockHardware mock;
     std::unique_ptr<trashtalk::Esp32Hardware> esp;
     if (!serial_device.empty()) {
-        trashtalk::SerialConfig serial_cfg;
-        serial_cfg.device = serial_device;
-        esp = std::make_unique<trashtalk::Esp32Hardware>(serial_cfg);
+        esp = std::make_unique<trashtalk::Esp32Hardware>(settings.serial);
     }
     trashtalk::HardwareIface* hw_impl = esp ? static_cast<trashtalk::HardwareIface*>(esp.get())
                                             : static_cast<trashtalk::HardwareIface*>(&mock);
     trashtalk::HardwareIface& hw = *hw_impl;
-    RobotController robot(hw);
+    if (calibrate_mode) {
+        return RunCalibrationMode(settings, config_path, hw, esp.get());
+    }
+
+    RobotController robot(hw, settings.controller);
     if (esp) {
         // Link-loss / sonar-invalid events enter the FSM through the same queue
         // as console and vision inputs.
@@ -273,7 +512,7 @@ int main(int argc, char** argv) {
         if (!bag) bag = std::make_unique<trashtalk::ShuffleBag>(
             std::vector<std::uint32_t>{});  // empty bag: Draw() -> none
         bridge = std::make_unique<trashtalk::ShmBridge>(robot, hw, *bus, *bag,
-                                                        clips);
+                                                        clips, settings.bridge);
         bridge->AttachMockStartHook();
         std::cout << "[IPC] owner of " << trashtalk::kShmPath
                   << " (session nonce " << bus->session_nonce() << ")" << std::endl;

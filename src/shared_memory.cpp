@@ -304,6 +304,7 @@ void ShmBridge::Tick() {
             Log("[IPC] manual say request=" + std::to_string(completed) +
                 " finished status=" + StatusName(status));
             manual_in_flight_.reset();
+            robot_.SetManualSpeechActive(false);
         } else if (fsm_in_flight_ && completed == fsm_in_flight_->request_id &&
                    (status == static_cast<std::uint32_t>(ShmAudioStatus::kDone) ||
                     status == static_cast<std::uint32_t>(ShmAudioStatus::kError))) {
@@ -323,6 +324,7 @@ void ShmBridge::Tick() {
             std::to_string(manual_in_flight_->request_id) +
             " timed out (audio worker down?)");
         manual_in_flight_.reset();
+        robot_.SetManualSpeechActive(false);
     }
 
     // ---- audio -> FSM: forward PLAYING once per request so the lid animates
@@ -367,6 +369,7 @@ void ShmBridge::Tick() {
             std::to_string(manual_in_flight_->request_id) +
             " canceled (left TELEOP)");
         manual_in_flight_.reset();
+        robot_.SetManualSpeechActive(false);
         if (manual_speaking_) {
             manual_speaking_ = false;
             hw_.SetLid(LidMode::kClosed);
@@ -431,11 +434,9 @@ bool ShmBridge::StartManualClip(std::uint32_t clip_id, bool from_bag,
         err = "unknown clip_id " + std::to_string(clip_id);
         return false;
     }
-    // Demo default (Phase 4 §8): command STOP while manual speech starts.
-    Event stop_evt;
-    stop_evt.type = EventType::kManualMotion;
-    stop_evt.motion = MotionCommand::kStop;
-    robot_.Post(stop_evt);
+    // Demo default (Phase 4 §8): block manual motion while speech is active
+    // unless allow_motion_during_manual_speech is enabled in config.
+    robot_.SetManualSpeechActive(true);
 
     const std::uint32_t id = robot_.NextRequestId();
     written_request_ = id;  // sticky: published by the next Tick()

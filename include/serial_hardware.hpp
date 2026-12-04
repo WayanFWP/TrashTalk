@@ -33,7 +33,7 @@ struct SerialConfig {
 
     // Calibrate on the real lid; the firmware boot angle (90) may be neither.
     int lid_closed_deg{20};
-    int lid_open_deg{90};
+    int lid_open_deg{80};
     int lid_safe_min_deg{0};
     int lid_safe_max_deg{120};
 
@@ -46,6 +46,9 @@ struct SerialConfig {
 
 /// Clamp a lid servo command angle to the configured safe range and [0, 180].
 int ClampLidAngle(int deg, const SerialConfig& cfg);
+
+/// Return true when baud is supported by the POSIX serial port setup.
+bool IsSupportedSerialBaud(int baud);
 
 class Esp32Hardware : public HardwareIface {
 public:
@@ -62,6 +65,13 @@ public:
     void Tick() override;
 
     void SetEventSink(std::function<void(const Event&)> sink);
+
+    // Calibration helpers (--calibrate mode only).
+    bool link_up() const { return link_up_; }
+    int last_distance_cm() const { return published_any_ ? last_published_cm_ : -1; }
+    void UpdateConfig(const SerialConfig& cfg);
+    void SendCalibrationServo(int deg);
+    void SendCalibrationMotor(int left, int right);
 
 private:
     bool OpenPort();
@@ -88,6 +98,9 @@ private:
     LidMode lid_{LidMode::kClosed};
     int last_published_cm_{0};
     bool published_any_{false};
+    bool cal_motor_override_{false};
+    int cal_left_{0};
+    int cal_right_{0};
     std::chrono::steady_clock::time_point next_open_{};
     std::chrono::steady_clock::time_point next_keepalive_{};
     std::chrono::steady_clock::time_point last_telemetry_{};

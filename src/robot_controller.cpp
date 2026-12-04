@@ -23,6 +23,22 @@ std::uint32_t RobotController::NextRequestId() {
     const std::lock_guard<std::mutex> lock(mtx_);
     return ++request_counter_;
 }
+
+void RobotController::SetManualSpeechActive(bool active) {
+    const std::lock_guard<std::mutex> lock(mtx_);
+    manual_speech_active_ = active;
+    // Demo default requires STOP while speech is active. Even when config
+    // allows driving during speech, issue one initial STOP so a manual clip
+    // never starts while the robot is still rolling.
+    if (active && state_ == RobotState::kTeleop) {
+        hw_.SetMotion(MotionCommand::kStop);
+    }
+}
+
+bool RobotController::manual_speech_active() const {
+    const std::lock_guard<std::mutex> lock(mtx_);
+    return manual_speech_active_;
+}
 namespace {
 
 void Log(const std::string& line) {
@@ -147,6 +163,7 @@ void RobotController::TransitionTo(RobotState next) {
             hw_.SetLid(LidMode::kClosed);
             break;
         case RobotState::kMocking: {
+            manual_speech_active_ = false;
             CancelAvoidance();
             hw_.SetMotion(MotionCommand::kStop);  // P1-R05: STOP before anything else
             speech_request_id_ = ++request_counter_;  // monotonic for the session
@@ -166,6 +183,7 @@ void RobotController::TransitionTo(RobotState next) {
             FinishSpeech();
             break;
         case RobotState::kIdle:
+            manual_speech_active_ = false;
             // Teleop disconnect rule (P1-R08) issues STOP; patrol resumes in
             // Update() only when the distance is above the hysteresis band.
             break;
@@ -199,6 +217,12 @@ void RobotController::HandleEvent(const Event& e) {
         }
         case EventType::kManualMotion: {
             if (state_ != RobotState::kTeleop) return;
+            if (manual_speech_active_ && !cfg_.allow_motion_during_manual_speech &&
+                e.motion != MotionCommand::kStop) {
+                Log("[EVENT] manual motion blocked during active speech");
+                hw_.SetMotion(MotionCommand::kStop);
+                return;
+            }
             if (e.motion == MotionCommand::kForward && !ForwardAllowed()) {
                 Log("[EVENT] forward blocked (distance=" +
                     std::to_string(last_distance_cm_) + "cm, threshold=" +
@@ -214,6 +238,7 @@ void RobotController::HandleEvent(const Event& e) {
             if (e.distance_cm < 0) {  // explicit invalid reading / link loss
                 invalid_distance_ = true;
                 last_distance_cm_ = -1;
+                turn_attempts_ = 0;  // re-arm once a valid reading returns
                 CancelAvoidance();
                 Log("[EVENT] invalid distance -> STOP");
                 hw_.SetMotion(MotionCommand::kStop);
@@ -226,14 +251,23 @@ void RobotController::HandleEvent(const Event& e) {
                 Log("[EVENT] distance=" + std::to_string(e.distance_cm) + "cm");
             }
             if (e.distance_cm <= cfg_.obstacle_threshold_cm) {
-                hw_.SetMotion(MotionCommand::kStop);
-                if (state_ == RobotState::kIdle) StartAvoidance(now_());
+                if (state_ == RobotState::kIdle) {
+                    hw_.SetMotion(MotionCommand::kStop);
+                    StartAvoidance(now_());
+                } else if (state_ == RobotState::kTeleop) {
+                    // P1-R09: front sonar blocks forward only; back/turns remain usable.
+                    if (hw_.last_motion() == MotionCommand::kForward) {
+                        hw_.SetMotion(MotionCommand::kStop);
+                    }
+                } else {
+                    hw_.SetMotion(MotionCommand::kStop);
+                }
             } else {
                 CancelAvoidance();
                 if (e.distance_cm > cfg_.resume_clear_cm) {
                     turn_attempts_ = 0;  // re-arm avoidance after a clear path
-                } else {
-                    hw_.SetMotion(MotionCommand::kStop);  // hysteresis band
+                } else if (state_ == RobotState::kIdle) {
+                    hw_.SetMotion(MotionCommand::kStop);  // IDLE patrol hysteresis band
                 }
             }
             break;
