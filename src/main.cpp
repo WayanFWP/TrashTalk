@@ -9,6 +9,14 @@
 //                             audio clip requests (Milestone B). Console
 //                             object/tts_* commands stay available as a
 //                             manual testing adapter.
+//   trashtalk --serial [dev]  Phase 5: real robot through the TrashTalk_esp32
+//                             firmware (default /dev/ttyACM0). The closed-loop
+//                             motor control (IMU heading hold, turn rate,
+//                             stall/bump) runs here on the Pi; the ESP32 only
+//                             applies the PWM it receives. Tuning: `ctl ...`.
+//                             Combines with --web and --shm. Tuning file:
+//                             config/motion_control.json (--motion-config
+//                             <file>), re-read at runtime with `ctl reload`.
 // Nonblocking Linux loop: select() + ~50 ms update tick, so timers (cooldown,
 // TTS timeout, web watchdog leases) keep running while the operator is idle.
 #include <sys/select.h>
@@ -23,6 +31,8 @@
 #include <vector>
 
 #include "controller_session.hpp"
+#include "esp32_hardware.hpp"
+#include "motion_settings.hpp"
 #include "robot_controller.hpp"
 #include "shared_memory.hpp"
 #include "web_server.hpp"
@@ -53,7 +63,8 @@ bool IsConsoleDriveCommand(const std::string& cmd) {
 // Returns false when the line asks to quit.
 bool HandleLine(RobotController& robot, const std::string& line,
                 trashtalk::ControllerSessions* sessions,
-                trashtalk::ShmBridge* bridge) {
+                trashtalk::ShmBridge* bridge,
+                trashtalk::Esp32Hardware* esp) {
     if (line.empty()) return true;
     std::istringstream in(line);
     std::string cmd;
@@ -63,6 +74,17 @@ bool HandleLine(RobotController& robot, const std::string& line,
         if (bridge) bridge->Tick();
         else robot.Update();
         std::cout << robot.Status() << std::endl;
+        return true;
+    }
+
+    if (cmd == "ctl") {  // Phase 5 motor-control tuning (needs --serial)
+        if (!esp) {
+            std::cout << "[WARN] ctl needs --serial (real ESP32 hardware)" << std::endl;
+            return true;
+        }
+        std::string rest;
+        std::getline(in, rest);
+        std::cout << esp->HandleConsole(rest) << std::endl;
         return true;
     }
 
@@ -164,14 +186,40 @@ void PrintPairUrls(const std::string& token, int port) {
 int main(int argc, char** argv) {
     bool web_mode = false;
     bool shm_mode = false;
+    bool serial_mode = false;
+    std::string serial_dev;  // empty = serial_device from the motion config
+    std::string motion_config = trashtalk::kMotionConfigPath;
     int port = 8080;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--web") web_mode = true;
         else if (std::string(argv[i]) == "--shm") shm_mode = true;
         else if (i + 1 < argc && std::string(argv[i]) == "--port") port = std::stoi(argv[++i]);
+        else if (i + 1 < argc && std::string(argv[i]) == "--motion-config")
+            motion_config = argv[++i];
+        else if (std::string(argv[i]) == "--serial") {
+            serial_mode = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') serial_dev = argv[++i];
+        }
     }
 
-    trashtalk::MockHardware hw;
+    // Phase 5: real ESP32 (motor control on the Pi) or the Phase 1 mock.
+    std::unique_ptr<trashtalk::HardwareIface> hw_owner;
+    trashtalk::Esp32Hardware* esp = nullptr;
+    if (serial_mode) {
+        trashtalk::MotionSettings ms;  // built-in defaults, then the JSON file
+        std::vector<std::string> msgs;
+        if (trashtalk::LoadMotionSettings(motion_config, ms, msgs))
+            std::cout << "[CONFIG] loaded " << motion_config << std::endl;
+        for (const auto& m : msgs) std::cout << "[CONFIG] " << m << std::endl;
+        if (!serial_dev.empty()) ms.esp.device = serial_dev;  // CLI wins
+        auto e = std::make_unique<trashtalk::Esp32Hardware>(ms.esp, ms.ctl, ms.est,
+                                                            motion_config);
+        esp = e.get();
+        hw_owner = std::move(e);
+    } else {
+        hw_owner = std::make_unique<trashtalk::MockHardware>();
+    }
+    trashtalk::HardwareIface& hw = *hw_owner;
     RobotController robot(hw);
 
     std::unique_ptr<trashtalk::ControllerSessions> sessions;
@@ -232,6 +280,9 @@ int main(int argc, char** argv) {
     // One tick: with shm the bridge wraps robot.Update() (vision events in,
     // robot outputs out in the same pass); without shm it is the Phase 1 loop.
     const auto tick = [&] {
+        if (esp) {  // sonar / bump / stall / link-loss events from the ESP32
+            for (const Event& e : esp->TakeEvents()) robot.Post(e);
+        }
         if (bridge) bridge->Tick();
         else robot.Update();
     };
@@ -267,8 +318,9 @@ int main(int argc, char** argv) {
         if (stdin_open && FD_ISSET(STDIN_FILENO, &fds)) {
             const ssize_t n = read(STDIN_FILENO, buf, sizeof(buf) - 1);
             if (n <= 0) {
-                if (!web_mode) break;  // console mode: scripted input EOF exits cleanly
-                stdin_open = false;    // web mode: keep the robot alive
+                if (!web_mode && !serial_mode) break;  // console: scripted EOF exits
+                // web / serial: keep the robot alive (background runs); `quit` exits
+                stdin_open = false;
                 continue;
             }
             pending.append(buf, static_cast<std::size_t>(n));
@@ -278,7 +330,7 @@ int main(int argc, char** argv) {
                 std::string line = pending.substr(0, pos);
                 pending.erase(0, pos + 1);
                 tick();  // settle queued state before this line's event
-                if (!HandleLine(robot, line, sessions.get(), bridge.get()))
+                if (!HandleLine(robot, line, sessions.get(), bridge.get(), esp))
                     running = false;
             }
             tick();  // handle freshly posted events immediately
@@ -287,6 +339,7 @@ int main(int argc, char** argv) {
 
     tick();
     hw.SetMotion(MotionCommand::kStop);  // quit: stop motors before exit
+    if (esp) esp->Shutdown();            // sends STOP to the ESP32, closes the port
     std::cout << "[STATE] exited" << std::endl;
     return 0;
 }

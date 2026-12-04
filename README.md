@@ -10,9 +10,10 @@ both sides together through `/dev/shm/trashtalk_v1`: the vision flag
 (Milestone A) and audio clip playback via `python/audio_service.py`
 (Milestone B).
 
-Phase 4 (lid animation, no face) and the Phase 5 ESP32 hardware bridge are
-specified but not implemented in this C++ binary yet. The working ESP32
-firmware lives in `TrashTalk_esp32/`; see [Hardware](#hardware-phase-5-esp32).
+Phase 4 (lid animation, no face) is specified but not implemented yet. Phase 5
+(`--serial`) drives the real robot through the `TrashTalk_esp32/` firmware, with
+the **closed-loop motor control (IMU heading hold, turn rate, stall/bump) running
+here on the Pi**; see [Hardware](#hardware-phase-5-esp32).
 
 ## Build
 
@@ -22,10 +23,15 @@ Requires g++ (C++17) and, for the Python services, the project venv at
 ```sh
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/trashtalk \
     src/main.cpp src/robot_controller.cpp src/mock_hardware.cpp \
-    src/web_server.cpp src/controller_session.cpp src/shared_memory.cpp
+    src/web_server.cpp src/controller_session.cpp src/shared_memory.cpp \
+    src/motion_control.cpp src/esp32_hardware.cpp src/motion_settings.cpp
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
     tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp
+g++ -std=c++17 -O2 -Wall -Wextra -Iinclude -o build/motion_control_tests \
+    tests/motion_control_tests.cpp src/motion_control.cpp src/robot_controller.cpp
 ```
+
+(or `cmake -B build && cmake --build build`)
 
 ## Run
 
@@ -33,7 +39,10 @@ g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
 ./build/trashtalk                   # Phase 1 interactive console (stdin events)
 ./build/trashtalk --web --port 8080 # Phase 1.5A web remote + FSM (same robot)
 ./build/trashtalk --shm             # Phase 3 integration over shared memory
+./build/trashtalk --serial /dev/ttyACM0          # Phase 5 real robot (ESP32)
+./build/trashtalk --serial /dev/ttyACM0 --web --shm   # full demo
 ./build/fsm_tests                   # P1-T01..T10 + P3 shuffle-bag/timeout tests
+./build/motion_control_tests        # Phase 5 closed loop vs. a physics model
 ```
 
 Commands: `connect` `disconnect` `forward/back/left/right/stop` `object 1|0`
@@ -166,7 +175,103 @@ default obstacle threshold (20 cm minimum) and resume patrol above **35 cm**.
 The single front sonar cannot see the sides or rear; the demo area must stay
 controlled.
 
-The Pi-side `Esp32Hardware`/`--serial` bridge is **not implemented yet**. Until
-then the C++ controller runs with `MockHardware`; do not run `robot_teleop.c`
-and the C++ bridge on the same serial port. Speaker: USB speaker plugged into
-the Raspberry Pi (not the ESP32).
+Speaker: USB speaker plugged into the Raspberry Pi (not the ESP32). Do not run
+`robot_teleop.c` and `trashtalk --serial` on the same serial port.
+
+### Motor control on the Pi (`--serial`)
+
+The ESP32 firmware does **no** control: it streams telemetry (~20 Hz: DMP yaw,
+gyro, linear accel, sonar, motor/servo state) and applies the duty it receives
+in `CMD_MOTOR`. The control loop that used to live on the ESP32
+(`program2_esp32_locomotion_imu`) now runs in `Esp32Hardware`
+(`src/esp32_hardware.cpp`) + `MotionController` (`src/motion_control.cpp`):
+
+```
+FSM SetMotion(PATROL) -> MotionController.Step(telemetry)  [per telemetry frame]
+                      -> CMD_MOTOR left/right (already-computed PWM) -> ESP32
+ESP32 telemetry       -> sonar distance / bump / stall / link loss -> FSM events
+```
+
+| FSM motion | Pi controller | What is sent |
+|---|---|---|
+| `FORWARD` / `BACK` / `PATROL` | **Heading hold**: heading locked at start, PID on the DMP yaw error | `base ± correction`, per side |
+| `LEFT` / `RIGHT` / `TURN` | **Turn rate**: feedforward + PI on gyro z, target 90°/s | `∓pivot`, `±pivot` |
+| `STOP` | ramp to 0 (slew 900/s) | `CMD_STOP` (coast) |
+| IMU flag off / sign fault | open loop, same PWM as the old firmware | `base`, per side |
+
+All PWM shaping that the old ESP sketch did is on the Pi too: base speed per
+motion (180 / 170 / 140), minimum-duty mapping (1..255 → 60..255), slew limit,
+per-side trim. A `CMD_MOTOR`/`CMD_STOP` goes out on every telemetry frame and
+at least every 100 ms; the firmware's 500 ms failsafe stays as the last resort
+if the Pi program dies.
+
+Back to the FSM (no FSM changes needed):
+
+- **Sonar:** `distance <cm>` events on a change of ≥2 cm (max 10/s) or every 1 s.
+- **Bump / stall:** motors are cut and the FSM receives `distance 0` for 1.5 s,
+  so its own obstacle rule (STOP + TURN) does the escape, as before.
+  A stalled *pivot* just stops.
+- **Link lost** (no telemetry for 500 ms, USB unplug, ESP32 reset): STOP and
+  `distance -1` (invalid → FSM safety STOP). The port is reopened every 1 s;
+  telemetry resuming restores normal operation.
+- **Lid:** `SetLid` → `CMD_SERVO` (closed 90°, open/speaking 160°, see
+  `Esp32Config`; calibrate on the real lid). The angle is re-sent whenever the
+  telemetry shows a different servo position (e.g. after an ESP32 reset).
+
+**Bring-up (wheels lifted first).** Keep the robot still while the ESP32
+calibrates after the port opens. Then `ctl status` while turning the robot
+**left** by hand: `rate` must be positive and `heading` must increase. The
+DMP yaw is clockwise-positive, so the default is `yaw_sign -1`, `gyro_sign 1`.
+If heading and gyro disagree, the controller detects it (`sign_fault=1`),
+falls back to open loop, and prints how to fix it (`ctl yaw_sign …`, `ctl reset`).
+
+**Tuning file: `config/motion_control.json`** (same style as
+`vision_settings.json`: `#` full-line and trailing `//` comments, flat keys).
+It holds every gain, speed, threshold, IMU sign and the serial device; each
+key has a comment explaining it. It is loaded at startup (`--motion-config
+<file>` for another file) and **re-read while running with `ctl reload`**, so
+the usual loop is: edit the JSON → `ctl reload` → drive → repeat. Missing keys
+fall back to the built-in defaults. Typos (`unknown key`), wrong types and
+out-of-range values print a `[CONFIG]` line and only that key is skipped. A
+JSON syntax error (e.g. a missing comma) rejects the whole file with its line
+number and keeps the current settings. `serial_device` only applies at
+startup; `--serial <dev>` overrides it.
+
+**Quick experiments from the console** (not saved; `ctl reload` replaces them
+with the file values, so copy good values into the JSON):
+
+| Command | Function |
+|---|---|
+| `ctl` / `ctl status` | controller + link status |
+| `ctl cl 0\|1` | closed loop off/on (off = old open-loop PWM) |
+| `ctl heading kp ki kd` | heading gains (default `4 1 0.25`; oscillating → lower kp / raise kd) |
+| `ctl rate kp ki` | turn-rate gains (default `1 6`) |
+| `ctl turn_dps N` | pivot speed target |
+| `ctl speed D T P` | base PWM for drive / turn / patrol |
+| `ctl trim L R` | per-side % (feedforward for a weak motor) |
+| `ctl min_duty N` | duty where the gearmotors start to turn |
+| `ctl stall 0\|1`, `ctl stall_dev X` | stall detection, threshold (accel std-dev while driving) |
+| `ctl bump X` | bump deceleration threshold, m/s² |
+| `ctl yaw_sign ±1`, `ctl gyro_sign ±1`, `ctl reset` | IMU sign fix, zero yaw + reset controller |
+| `ctl reload [file]` | re-read `config/motion_control.json` (or the given file) |
+| `ctl log file.csv` / `ctl log off` | CSV per telemetry frame (heading, rate, PWM, acc_dev, v, stall, dist) |
+
+Tune the stall threshold once on the real floor: `ctl log run.csv`, drive straight
+for a few seconds, then hold the robot against a wall; set `ctl stall_dev`
+between the two `acc_dev` levels and write it as `stall_acc_dev` in the JSON.
+If it stops by itself on a smooth floor, raise it or set `"stall_detect": false`.
+
+**Notes / limits.**
+
+- The loop runs at the telemetry rate (20 Hz, was 200 Hz on the ESP32). The
+  simulation (`motion_control_tests`, 15 % weaker right motor, 10 ms command
+  latency) holds 1.6° heading over 4 s (open loop drifted 51°) and 90°/s turns
+  with a heavier bin. A hard wall is mostly caught as STALL rather than BUMP,
+  because short deceleration spikes fall between 50 ms samples. For a faster
+  loop, set `SEND_PERIOD_MS 20` (50 Hz) in `TrashTalk_esp32/src/main.cpp`.
+  This side adapts automatically, since dt comes from the ESP32 timestamp.
+- `include/esp32/protocol.h` and `include/esp32/serial_port.h` are copies of the
+  firmware repository's files, and `include/velocity_estimator.h` is the Program 1
+  estimator (plus a const `config()` accessor). Keep them in sync.
+- These are simulation and fake-serial results, not a real robot. Re-check gains
+  and thresholds on the floor.

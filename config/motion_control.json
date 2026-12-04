@@ -1,0 +1,72 @@
+# TrashTalk motor control configuration (Phase 5, `trashtalk --serial`).
+# Loaded at startup by the C++ binary (--motion-config <file> to use another
+# file); re-read while running with the console command `ctl reload`.
+# The closed loop runs on the Pi; the ESP32 only applies the PWM it receives.
+# Every key is optional (missing = built-in default). Unknown keys and
+# out-of-range values are reported as [CONFIG] lines and skipped.
+# PWM / speed values are in 0..255 request units.
+{
+  # ---- serial link to TrashTalk_esp32 ----
+  "serial_device": "/dev/ttyACM0", // CH9102 -> ttyACM0, CP2102/CH340 -> ttyUSB0; `--serial <dev>` overrides
+  "link_timeout_ms": 500,        // no telemetry this long -> link lost -> STOP
+  "keepalive_ms": 100,           // resend the motor command at least this often (ESP32 failsafe = 500 ms)
+
+  # ---- lid servo (deg, calibrate on the real lid) ----
+  "lid_closed_deg": 90,
+  "lid_open_deg": 160,
+  "lid_speaking_deg": 160,
+
+  # ---- base speed per FSM motion ----
+  "speed_drive": 180,            // FORWARD, BACK
+  "speed_turn": 170,             // LEFT, RIGHT, TURN (feedforward for the turn-rate PI)
+  "speed_patrol": 140,           // PATROL
+
+  # ---- output shaping ----
+  "min_duty": 60,                // duty where the gearmotors start to turn; 1..255 is mapped onto min_duty..255
+  "slew_per_s": 900,             // ramp limit, units/s (0 -> 255 in ~0.28 s)
+  "trim_left": 100,              // percent 50..100: lower the STRONGER motor if open loop pulls to one side
+  "trim_right": 100,
+  "closed_loop": true,           // false = plain open-loop PWM (no IMU correction)
+
+  # ---- IMU mounting / signs (bring-up: turn robot LEFT by hand -> `ctl status` rate > 0, heading rising) ----
+  "imu_fwd_axis": 0,             // MPU6050 axis pointing to the robot front: 0 = X, 1 = Y, 2 = Z
+  "imu_fwd_sign": 1,             // -1 if that axis points backwards
+  "imu_yaw_axis": 2,             // axis pointing up
+  "gyro_sign": 1,                // gyro z: + = counter-clockwise when the chip is face up
+  "yaw_sign": -1,                // DMP yaw is clockwise-positive -> -1
+
+  # ---- heading hold (FORWARD / BACK / PATROL), units: duty per degree ----
+  "heading_kp": 4.0,             // robot wobbles left-right -> lower kp or raise kd
+  "heading_ki": 1.0,             // removes a steady pull to one side
+  "heading_kd": 0.25,            // damping, on the measured yaw rate
+  "heading_corr_max": 80,        // max +/- correction added per side
+  "heading_i_max": 40,           // integral clamp
+
+  # ---- turn rate (LEFT / RIGHT / TURN), units: duty per deg/s ----
+  "turn_rate_dps": 90,           // pivot speed target
+  "rate_kp": 1.0,
+  "rate_ki": 6.0,
+  "rate_i_max": 85,
+
+  # ---- bump / stall -> motors cut, FSM gets "distance 0" -> STOP + TURN ----
+  "stall_detect": true,
+  "stall_acc_dev": 0.05,         // accel std-dev while driving: set between cruising and pushing-a-wall values (`ctl log`)
+  "stall_time_s": 0.7,           // PWM on but IMU still this long -> stall
+  "stall_pwm_frac": 0.30,        // only when |PWM| above this fraction of 255
+  "bump_decel_mps2": 7.0,        // deceleration counted as a collision; raise if it false-triggers
+  "obstacle_hold_ms": 1500,      // how long "distance 0" is reported after bump/stall
+
+  # ---- sonar -> FSM ----
+  "distance_delta_cm": 2,        // forward a change this large...
+  "distance_min_ms": 100,        // ...at most this often
+  "distance_heartbeat_ms": 1000, // and repeat the value at least this often
+
+  # ---- speed estimator (no encoders; used for stall/bump), measure on your floor ----
+  "est_v_max_mps": 0.50,         // speed at PWM 255
+  "est_deadband": 0.20,          // fraction of 255 below which the robot does not move
+  "est_model_tau_s": 0.30,       // time to reach ~63% of a new speed
+  "est_fuse_tc_s": 0.6,          // larger = trust the accelerometer longer
+  "est_still_gyro_dps": 2.0,     // |gyro| below this counts as still
+  "est_still_acc_dev": 0.12,     // accel std-dev below this counts as still (motors off)
+  "est_still_hold_s": 0.25       // must stay quiet this long
+}
