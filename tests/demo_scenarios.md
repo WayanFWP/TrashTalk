@@ -25,10 +25,14 @@ items remain hardware-pending.
 | `P4-T13` | PASS (unit) | `fsm_tests` (`P4-T13`): obstacle inside threshold during `MOCKING`/`COOLDOWN` keeps motor `STOP` with no turn |
 | `P4-T14` | PASS (unit) | `fsm_tests` (`P4-T14`): `ClampLidAngle` keeps all commands inside calibrated `[lid_safe_min_deg, lid_safe_max_deg]` |
 | `P4-T15` | PASS (unit) | `fsm_tests` (`P4-T15`): lid starts `CLOSED`, closes on takeover, and stays `CLOSED` on stale completion |
+| `P1-HYST-TELEOP` | PASS (unit) | `fsm_tests` (`P1-HYST-TELEOP`): TELEOP blocks forward only; back/turn at 15–35 cm remain allowed |
+| `P4-SAY-LOCK` | PASS (unit) | `fsm_tests` (`P4-SAY-LOCK`, `P4-SAY-LOCK-CFG`): manual speech stops and blocks motion by default, and the config override still issues the initial STOP |
+| `P5-LINK-CLOSED` | PASS (unit) | `fsm_tests` (`P5-LINK-CLOSED`): pty telemetry link-up sends `lid_closed_deg` after a prior `OPEN`; baud map and 80° default verified |
+| `CFG01` | PASS (unit) | `fsm_tests` (`CFG01`): comment-tolerant load, bounds validation, key update, atomic save/reload |
 
 ## Additional verified suites
 
-- `fsm_tests`: 23/23 checks PASS (`P1-T01..T12`, `P4-T02`, `P4-T13..T15`, `P3-T11..T13`, `P5-PROTO`, `P1.5-SESS`, `P4-SAY`).
+- `fsm_tests`: 28/28 checks PASS (`P1-T01..T12`, `P1-HYST-TELEOP`, `P4-T02`, `P4-T13..T15`, `P3-T11..T13`, `P5-PROTO`, `P5-LINK-CLOSED`, `P1.5-SESS`, `P4-SAY`, `P4-SAY-LOCK`, `CFG01`).
 - `tests/ipc_smoke_test.py`: 11/11 checks PASS (`P3-T02..T07`).
 - `python/vision_service.py --clip tests/vision_data/target_floor.mp4 --no-preview --no-http --emit-console`: emits `object 0` then `object 1` cleanly.
 
@@ -36,3 +40,4 @@ items remain hardware-pending.
 
 - Real USB speaker playback via `python/audio_service.py --device plughw:1,0` and speaker-unplug error path (`E14` / `P3-T15`).
 - Live ESP32 serial test via `./build/trashtalk --shm --serial /dev/ttyUSB0` (`E11`/`E12`, motor PWM duties, calibrated lid angles `lid_closed_deg`/`lid_open_deg`).
+- Real-floor calibration via `./build/trashtalk --serial /dev/ttyUSB0 --calibrate`: link-up CLOSED correction, `lid <deg>` safe range, `turn_test` duration, and `pulse` duty/direction; `save` then reload.

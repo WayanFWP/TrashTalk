@@ -8,7 +8,9 @@
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <random>
@@ -18,6 +20,7 @@
 
 #include "controller_session.hpp"
 #include "esp32_protocol.hpp"
+#include "robot_config.hpp"
 #include "robot_controller.hpp"
 #include "serial_hardware.hpp"
 #include "shared_memory.hpp"
@@ -321,6 +324,57 @@ void T12() {
               waits && band_stops && resumes,
           "P1-T12",
           "one timed turn (no stream), max 3 attempts, patrol only above 35 cm");
+}
+
+void HYST01() {
+    // P1-R09: TELEOP hysteresis must block forward only; backing/turning at
+    // 20-35 cm stays allowed. IDLE keeps the 25-35 cm patrol stop band.
+    Rig rig;
+    rig.robot.Post(Connect());
+    Tick(rig.robot);
+    rig.robot.Post(Distance(30));
+    Tick(rig.robot);
+
+    rig.robot.Post(Motion(MotionCommand::kBack));
+    Tick(rig.robot);
+    const bool back_30 = rig.hw.last_motion() == MotionCommand::kBack;
+
+    rig.robot.Post(Distance(20));
+    Tick(rig.robot);
+    const bool back_20 = rig.hw.last_motion() == MotionCommand::kBack;
+
+    rig.robot.Post(Motion(MotionCommand::kLeft));
+    Tick(rig.robot);
+    const bool left_20 = rig.hw.last_motion() == MotionCommand::kLeft;
+
+    rig.robot.Post(Distance(30));
+    Tick(rig.robot);
+    rig.robot.Post(Motion(MotionCommand::kForward));
+    Tick(rig.robot);
+    const bool forward_30 = rig.hw.last_motion() == MotionCommand::kForward;
+
+    rig.robot.Post(Distance(20));
+    Tick(rig.robot);
+    const bool forward_stopped = rig.hw.last_motion() == MotionCommand::kStop;
+
+    rig.robot.Post(Motion(MotionCommand::kForward));
+    Tick(rig.robot);
+    const bool forward_blocked = rig.hw.last_motion() == MotionCommand::kStop;
+
+    rig.robot.Post(Motion(MotionCommand::kBack));
+    Tick(rig.robot);
+    rig.robot.Post(Distance(15));
+    Tick(rig.robot);
+    const bool back_15 = rig.hw.last_motion() == MotionCommand::kBack;
+
+    rig.robot.Post(Distance(36));
+    Tick(rig.robot);
+    const bool clear_36 = rig.hw.last_motion() == MotionCommand::kBack;
+
+    Check(back_30 && back_20 && left_20 && forward_30 && forward_stopped &&
+              forward_blocked && back_15 && clear_36,
+          "P1-HYST-TELEOP",
+          "TELEOP blocks forward only; reverse/turn remain usable in the band");
 }
 
 // ---- Phase 4: lid animation driven by the FSM clock ----
@@ -627,6 +681,7 @@ void SAY01() {
 
     // P4-T11: explicit say <id> stops motion and leaves the shuffle bag untouched.
     const bool say_ok = bridge.Say(2, err);
+    const bool lock_set = robot.manual_speech_active();
     bridge.Tick();
     const bool stopped_on_say = hw.last_motion() == MotionCommand::kStop;
     const bool bag_untouched = bag.remaining() == 3;
@@ -643,6 +698,7 @@ void SAY01() {
     WriteAudioShm(shm_path, req1, ShmAudioStatus::kDone);
     bridge.Tick();
     const bool lid_closed_on_done = hw.last_lid() == LidMode::kClosed;
+    const bool lock_cleared = !robot.manual_speech_active();
 
     // P4-T10: say recorded draws from the bag; canceling returns it to the bag.
     const bool rec_ok = bridge.SayRecorded(err);
@@ -663,12 +719,192 @@ void SAY01() {
     bus.reset();
     std::remove(shm_path.c_str());
 
-    Check(rejected_idle && moving_fwd && say_ok && stopped_on_say &&
-              bag_untouched && busy_rejected && lid_opened_on_play &&
-              lid_closed_on_done && rec_ok && bag_drew_one &&
-              canceled_on_disc && bag_returned,
+    Check(rejected_idle && moving_fwd && say_ok && lock_set &&
+              stopped_on_say && bag_untouched && busy_rejected &&
+              lid_opened_on_play && lid_closed_on_done && lock_cleared &&
+              rec_ok && bag_drew_one && canceled_on_disc && bag_returned,
           "P4-SAY",
           "say <id> preserves bag, BUSY guard, lid animation, and say recorded");
+}
+
+void SAY_LOCK01() {
+    // Phase 4 §8: manual speech blocks driving by default, but still issues
+    // one initial STOP. With the config override, driving is allowed after it.
+    ControllerConfig locked_cfg;
+    locked_cfg.allow_motion_during_manual_speech = false;
+    {
+        MockHardware hw;
+        FakeClock clock;
+        RobotController robot(hw, locked_cfg, [&] { return clock.t; });
+        robot.Post(Connect());
+        Tick(robot);
+        robot.Post(Motion(MotionCommand::kForward));
+        Tick(robot);
+        const bool moving = hw.last_motion() == MotionCommand::kForward;
+
+        robot.SetManualSpeechActive(true);
+        const bool stopped_on_speech = hw.last_motion() == MotionCommand::kStop;
+        robot.Post(Motion(MotionCommand::kLeft));
+        Tick(robot);
+        const bool blocked = hw.last_motion() == MotionCommand::kStop;
+        robot.Post(Motion(MotionCommand::kStop));
+        Tick(robot);
+        const bool stop_allowed = hw.last_motion() == MotionCommand::kStop;
+
+        robot.SetManualSpeechActive(false);
+        robot.Post(Motion(MotionCommand::kLeft));
+        Tick(robot);
+        const bool reenabled = hw.last_motion() == MotionCommand::kLeft;
+
+        Check(moving && stopped_on_speech && blocked && stop_allowed && reenabled,
+              "P4-SAY-LOCK",
+              "manual speech blocks motion by default and re-enables after it ends");
+    }
+
+    ControllerConfig free_cfg;
+    free_cfg.allow_motion_during_manual_speech = true;
+    {
+        MockHardware hw;
+        FakeClock clock;
+        RobotController robot(hw, free_cfg, [&] { return clock.t; });
+        robot.Post(Connect());
+        Tick(robot);
+        robot.Post(Motion(MotionCommand::kForward));
+        Tick(robot);
+        robot.SetManualSpeechActive(true);
+        const bool initial_stop = hw.last_motion() == MotionCommand::kStop;
+        robot.Post(Motion(MotionCommand::kForward));
+        Tick(robot);
+        const bool allowed = hw.last_motion() == MotionCommand::kForward;
+        Check(initial_stop && allowed, "P4-SAY-LOCK-CFG",
+              "allow_motion_during_manual_speech still issues the initial STOP");
+    }
+}
+
+void CFG01() {
+    // Comment-tolerant JSON load, validation, key update, atomic save, reload.
+    const std::string path =
+        "/tmp/trashtalk_cfg_" + std::to_string(::getpid()) + ".json";
+    const std::string tmp_path = path + ".tmp";
+    std::remove(path.c_str());
+    std::remove(tmp_path.c_str());
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "{\n"
+            << "  // comment-tolerant loader\n"
+            << "  \"controller\": {\n"
+            << "    \"obstacle_threshold_cm\": 30,  # inline comment\n"
+            << "    \"resume_clear_cm\": 40\n"
+            << "  },\n"
+            << "  \"serial\": {\n"
+            << "    \"device\": \"/dev/null\",\n"
+            << "    \"lid_open_deg\": 75\n"
+            << "  },\n"
+            << "  \"bridge\": {}\n"
+            << "}\n";
+    }
+
+    RobotSettings cfg;
+    std::string err;
+    const bool loaded = LoadRobotSettings(path, cfg, err);
+    const bool loaded_values = loaded && cfg.controller.obstacle_threshold_cm == 30 &&
+                               cfg.controller.resume_clear_cm == 40 &&
+                               cfg.serial.device == "/dev/null" &&
+                               cfg.serial.lid_open_deg == 75;
+
+    const bool set_ok = SetRobotSettingByKey(cfg, "lid_open_deg", "70", err);
+    const bool saved = SaveRobotSettings(path, cfg, err);
+    RobotSettings reloaded;
+    const bool reloaded_ok = LoadRobotSettings(path, reloaded, err);
+    const bool round_trip = set_ok && saved && reloaded_ok &&
+                            reloaded.serial.lid_open_deg == 70;
+
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "{\"controller\":{}} trailing-junk\n";
+    }
+    RobotSettings trailing;
+    const bool reject_trailing = !LoadRobotSettings(path, trailing, err);
+
+    RobotSettings bad = cfg;
+    const bool reject_baud = !SetRobotSettingByKey(bad, "baud", "12345", err);
+    const bool reject_threshold =
+        !SetRobotSettingByKey(bad, "obstacle_threshold_cm", "10", err);
+    const bool reject_lid = !SetRobotSettingByKey(bad, "lid_open_deg", "121", err);
+    const bool reject_unknown = !SetRobotSettingByKey(bad, "not_a_key", "1", err);
+    RobotSettings invalid_save = cfg;
+    invalid_save.serial.baud = 12345;
+    const bool reject_save = !SaveRobotSettings(path, invalid_save, err);
+
+    std::remove(path.c_str());
+    std::remove(tmp_path.c_str());
+
+    Check(loaded_values && round_trip && reject_trailing && reject_baud &&
+              reject_threshold && reject_lid && reject_unknown && reject_save,
+          "CFG01",
+          "config load/save round-trip with comments, trailing check, bounds");
+}
+
+void LINK01() {
+    // The firmware boots at 90 deg. Even if C++ last commanded OPEN, the next
+    // telemetry-driven link-up must send the configured CLOSED angle.
+    SerialConfig defaults;
+    const bool open_default = defaults.lid_open_deg == 80;
+    const bool baud_supported = IsSupportedSerialBaud(115200) &&
+                                !IsSupportedSerialBaud(12345);
+
+    int master = ::posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) {
+        Check(false, "P5-LINK-CLOSED", "cannot create pseudo-terminal");
+        return;
+    }
+    const std::string slave_name = ::ptsname(master);
+
+    SerialConfig cfg;
+    cfg.device = slave_name;
+    cfg.lid_closed_deg = 25;
+    cfg.lid_open_deg = 80;
+    Esp32Hardware esp(cfg);
+    esp.SetLid(LidMode::kOpen);  // link is down: no frame yet
+
+    esp32::TelemetryPayload tlm{};
+    tlm.t_ms = 1;
+    tlm.dist_cm = 50.0f;
+    tlm.servo_deg = 90;
+    tlm.flags = esp32::kFlagImuOk;
+    std::uint8_t frame[esp32::kFrameOverhead + sizeof(tlm)];
+    const std::size_t n =
+        esp32::BuildFrame(frame, esp32::kTelemetry, 1, &tlm, sizeof(tlm));
+    const bool wrote = ::write(master, frame, n) == static_cast<ssize_t>(n);
+
+    esp.Tick();
+    const bool link_up = wrote && esp.link_up() &&
+                         esp.last_lid() == LidMode::kClosed;
+
+    ::fcntl(master, F_SETFL, ::fcntl(master, F_GETFL, 0) | O_NONBLOCK);
+    std::uint8_t rx[512];
+    const ssize_t got = ::read(master, rx, sizeof(rx));
+    esp32::FrameParser parser;
+    bool servo_seen = false;
+    int servo_deg = -1;
+    if (got > 0) {
+        for (ssize_t i = 0; i < got; ++i) {
+            if (!parser.Feed(rx[i])) continue;
+            if (parser.type() == esp32::kCmdServo &&
+                parser.len() == sizeof(esp32::CmdServoPayload)) {
+                esp32::CmdServoPayload payload{};
+                std::memcpy(&payload, parser.payload(), sizeof(payload));
+                servo_seen = true;
+                servo_deg = payload.deg;
+            }
+        }
+    }
+
+    ::close(master);
+    Check(open_default && baud_supported && link_up && servo_seen &&
+              servo_deg == cfg.lid_closed_deg,
+          "P5-LINK-CLOSED",
+          "link-up forces CLOSED after OPEN; baud map and 80 deg default");
 }
 
 }  // namespace
@@ -686,6 +922,7 @@ int main() {
     T10();
     T11();
     T12();
+    HYST01();
     LID01();
     LID02();
     SHUF01();
@@ -694,8 +931,11 @@ int main() {
     OBS_MOCK01();
     LID_RANGE01();
     PROTO01();
+    LINK01();
     SESS01();
     SAY01();
+    SAY_LOCK01();
+    CFG01();
     std::cout << "\n" << g_failures << " failure(s)\n";
     return g_failures == 0 ? 0 : 1;
 }
