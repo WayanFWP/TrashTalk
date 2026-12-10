@@ -216,6 +216,7 @@ void PrintCalibrateHelp() {
         << "  pulse <left> <right> <ms> timed motor pulse (-255..255, <= 3000 ms)\n"
         << "  stop                     stop motors immediately\n"
         << "  sonar | status           show link status, sonar distance, lid state\n"
+        << "  imu                      live IMU readout (heading, yaw rate, accel, still/stall)\n"
         << "  save [path]              save settings to config JSON\n"
         << "  quit                     stop motors, close lid, and exit"
         << std::endl;
@@ -296,6 +297,10 @@ int RunCalibrationMode(trashtalk::RobotSettings& settings,
                           << " lid=" << trashtalk::LidName(hw.last_lid())
                           << " servo=" << servo_deg << "deg"
                           << " motor=" << trashtalk::MotionName(hw.last_motion())
+                          << std::endl;
+            } else if (cmd == "imu") {
+                std::cout << (esp ? esp->controller().Status()
+                                  : std::string("[CAL] imu: no --serial (mock hardware)"))
                           << std::endl;
             } else if (cmd == "set") {
                 std::string key, val, err;

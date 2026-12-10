@@ -23,7 +23,7 @@ Requires g++ (C++17) and, for the Python services, the project venv at
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/trashtalk \
     src/main.cpp src/robot_controller.cpp src/mock_hardware.cpp \
     src/serial_hardware.cpp src/web_server.cpp src/controller_session.cpp \
-    src/shared_memory.cpp src/robot_config.cpp
+    src/shared_memory.cpp src/robot_config.cpp src/motion_control.cpp
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
     tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp \
     src/serial_hardware.cpp src/controller_session.cpp src/shared_memory.cpp \
@@ -82,6 +82,7 @@ turn_test [ms]           timed turn pulse (default turn_duration_ms)
 pulse <left> <right> <ms> timed motor pulse (-255..255, 50..3000 ms)
 stop                     stop motors immediately
 sonar | status           show link, distance, lid, and motor state
+imu                      live IMU readout (heading, yaw rate, accel, still/stall)
 save [path]              persist settings (default config/robot_settings.json)
 quit                     stop motors, close lid, exit
 ```
@@ -246,3 +247,66 @@ Use `--serial <dev> --calibrate` to verify the link, tune lid angles, and
 measure one timed turn on the real floor. `turn_test` uses
 `turn_duration_ms`; `pulse` accepts signed duties so both motor directions can
 be checked.
+
+## IMU closed-loop motion (Phase 5)
+
+With `--serial`, the Pi uses the MPU6050 yaw/gyro/accel from the ESP32's 20 Hz
+telemetry to correct the motors. The ESP32 only applies the duty it receives.
+Without `--serial` (mock hardware) none of this runs.
+
+| FSM motion | Control | What it does |
+|---|---|---|
+| FORWARD, BACK, PATROL | heading hold | locks the heading at the start of the move; a PID trims left/right duty so the robot goes straight |
+| LEFT, RIGHT, TURN | turn-rate PI | holds `turn_rate_dps` regardless of battery or load |
+| STOP | none | motors cut immediately, no ramp |
+
+**Safety.** A hard bump (deceleration > `bump_decel_mps2`) or a stall (duty on,
+IMU says not moving for `stall_time_s`) cuts the motors and reports
+"distance 0" to the FSM for `obstacle_hold_ms`, so the normal obstacle rule
+(STOP then TURN) runs. A blocked pivot only stops. If the IMU flag is missing,
+or the yaw and gyro signs disagree, the robot falls back to plain open-loop
+duty and logs an `[IMU]` warning. Link loss still stops the motors.
+
+### Bring-up (first time on the robot)
+
+1. `./build/trashtalk --serial /dev/ttyUSB0 --calibrate`, wait for `link up`.
+   Type `imu` repeatedly while moving the robot by hand: turning it left must
+   raise `heading` and make `rate` positive; `still=1` when it rests.
+2. **Axes and signs.** `imu_fwd_axis` / `imu_fwd_sign` say which MPU6050 axis
+   points to the robot front; `imu_yaw_axis` the one pointing up. Defaults:
+   X forward, Z up. Wrong axes only break bump/stall detection.
+3. **Yaw sign.** If FORWARD makes the robot spin, or the log shows
+   `WARN DMP yaw and gyro disagree`, run `set yaw_sign 1` (default `-1`).
+4. **Straight line.** Run FORWARD on the floor with `set closed_loop false`
+   and note which way it pulls, then `set closed_loop true` and compare.
+5. `save` when it behaves.
+
+### Tuning
+
+All keys live in the `motion` section of `config/robot_settings.json`. In
+`--calibrate`, use `set <key> <value>` (bare or `motion.<key>`), `show` to list
+them, `save` to keep them. Out-of-range values are rejected. Base speeds are
+not here: they are `serial.drive_speed`, `turn_speed`, `patrol_speed`.
+
+| Symptom | Change |
+|---|---|
+| wobbles left-right while driving | lower `heading_kp`, or raise `heading_kd` |
+| steady pull to one side that never corrects | raise `heading_ki` |
+| still pulls with `closed_loop false` | lower the stronger side with `trim_left` / `trim_right` (50..100 %) |
+| turns too fast or slow | `turn_rate_dps`; raise `turn_speed` if it never reaches it |
+| motors hum but do not move at low duty | set `min_duty` (duty where the wheels start; default 0 = off) |
+| jerky start/stop | lower `slew_per_s` |
+| false BUMP while cruising | raise `bump_decel_mps2` |
+| false STALL while cruising | lower `stall_acc_dev` (it must sit between the accel noise while cruising and while pushing a wall) |
+| no STALL when pushed against a wall | raise `stall_acc_dev`, or lower `stall_time_s` |
+| want it off entirely | `set closed_loop false` (plain duty, IMU ignored) |
+
+Other keys: `heading_corr_max` / `heading_i_max` (correction limits),
+`rate_kp` / `rate_ki` / `rate_i_max` (turn PI), `stall_detect`,
+`stall_pwm_frac`, and the `est_*` speed-estimator values (no wheel encoders, so
+the model of duty to speed is only used for stall/bump; measure `est_v_max_mps`
+on your floor). Gains apply at once; speed changes apply from the next motion command.
+
+Heading hold lines up with where the robot faced when the move started, so it
+corrects drift, not a wrong starting direction. Turns are rate-controlled, not
+angle-controlled: the FSM still times them with `turn_duration_ms`.
