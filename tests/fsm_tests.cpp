@@ -781,6 +781,27 @@ void SAY_LOCK01() {
     }
 }
 
+void CFG02() {
+    // motion section: shipped file loads, bad values rejected, save/load round-trip.
+    RobotSettings st;
+    std::string err;
+    const bool shipped = LoadRobotSettings("config/robot_settings.json", st, err);
+    const bool set_ok = SetRobotSettingByKey(st, "motion.heading_kp", "2.5", err) &&
+                        SetRobotSettingByKey(st, "closed_loop", "false", err);
+    RobotSettings before = st;
+    const bool bad = !SetRobotSettingByKey(st, "yaw_sign", "0.5", err) &&
+                     !SetRobotSettingByKey(st, "imu_fwd_axis", "3", err) &&
+                     !SetRobotSettingByKey(st, "motion.nope", "1", err) &&
+                     st.motion.ctl.yaw_sign == before.motion.ctl.yaw_sign;
+    const std::string path = "/tmp/trashtalk_cfg2_" + std::to_string(::getpid()) + ".json";
+    RobotSettings back;
+    const bool rt = SaveRobotSettings(path, st, err) && LoadRobotSettings(path, back, err) &&
+                    back.motion.ctl.heading_kp == 2.5f && !back.motion.ctl.closed_loop &&
+                    back.motion.ctl.yaw_sign == -1.0f && back.motion.est.stall_time_s == 0.7f;
+    std::remove(path.c_str());
+    Check(shipped && set_ok && bad && rt, "P5-MOTION-CFG", err.c_str());
+}
+
 void CFG01() {
     // Comment-tolerant JSON load, validation, key update, atomic save, reload.
     const std::string path =
@@ -936,6 +957,7 @@ int main() {
     SAY01();
     SAY_LOCK01();
     CFG01();
+    CFG02();
     std::cout << "\n" << g_failures << " failure(s)\n";
     return g_failures == 0 ? 0 : 1;
 }

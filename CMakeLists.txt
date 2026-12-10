@@ -16,6 +16,7 @@ add_executable(trashtalk
     src/controller_session.cpp
     src/shared_memory.cpp
     src/robot_config.cpp
+    src/motion_control.cpp
 )
 target_include_directories(trashtalk PRIVATE include)
 target_link_libraries(trashtalk PRIVATE Threads::Threads)
@@ -28,6 +29,15 @@ add_executable(fsm_tests
     src/controller_session.cpp
     src/shared_memory.cpp
     src/robot_config.cpp
+    src/motion_control.cpp
 )
 target_include_directories(fsm_tests PRIVATE include)
 target_link_libraries(fsm_tests PRIVATE Threads::Threads)
+
+# Pi-side closed loop against a physics model (no hardware needed)
+add_executable(motion_control_tests
+    tests/motion_control_tests.cpp
+    src/motion_control.cpp
+    src/robot_controller.cpp
+)
+target_include_directories(motion_control_tests PRIVATE include)

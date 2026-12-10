@@ -57,7 +57,9 @@ bool IsSupportedSerialBaud(int baud) {
     return MapBaud(baud, unused);
 }
 
-Esp32Hardware::Esp32Hardware(SerialConfig cfg) : cfg_(std::move(cfg)) {
+Esp32Hardware::Esp32Hardware(SerialConfig cfg, MotionSettings motion)
+    : cfg_(std::move(cfg)), motion_cfg_(std::move(motion)) {
+    SyncController();
     if (!OpenPort()) {
         Log("[SERIAL] cannot open " + cfg_.device + ": " + std::strerror(errno) +
             " (retrying every " + std::to_string(cfg_.reopen_interval.count()) +
@@ -190,15 +192,71 @@ void Esp32Hardware::HandleTelemetry(const std::uint8_t* payload,
     esp32::TelemetryPayload tlm;
     std::memcpy(&tlm, payload, sizeof(tlm));
 
-    last_telemetry_ = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    last_telemetry_ = now;
     if (!link_up_) SetLinkUp();
+    StepController(tlm, now);
 
     // The firmware repeats the last valid HC-SR04 value and has no separate
     // "sonar valid" flag. Anything outside the sensor range or -1 is invalid;
     // a stale link is invalidated in Tick(). A frozen last value while the
     // sensor times out remains indistinguishable without a firmware flag.
     const bool valid = tlm.dist_cm >= 0.0f && tlm.dist_cm <= 400.0f;
-    PublishDistance(valid ? static_cast<int>(tlm.dist_cm + 0.5f) : -1);
+    // After a bump/stall the FSM sees "distance 0" so its obstacle rule runs.
+    if (now < obstacle_until_) {
+        PublishDistance(0);
+    } else {
+        PublishDistance(valid ? static_cast<int>(tlm.dist_cm + 0.5f) : -1);
+    }
+}
+
+// One closed-loop step per telemetry frame, using the ESP32's own clock for dt.
+void Esp32Hardware::StepController(const esp32::TelemetryPayload& t,
+                                   std::chrono::steady_clock::time_point now) {
+    if (cal_motor_override_) return;  // calibration drives raw duty
+    float dt = 0.05f;
+    if (have_esp_ms_) {
+        if (t.t_ms < last_esp_ms_) {
+            Log("[IMU] ESP32 reset detected -> controller restarted");
+            ctl_.Halt();
+            ctl_.SetMotion(motion_);
+        } else {
+            dt = (t.t_ms - last_esp_ms_) * 1e-3f;
+        }
+    }
+    last_esp_ms_ = t.t_ms;
+    have_esp_ms_ = true;
+
+    const bool imu_ok = (t.flags & esp32::kFlagImuOk) != 0;
+    if (imu_ok != imu_ok_) {
+        Log(imu_ok ? "[IMU] ok -> closed loop" : "[IMU] missing -> open-loop PWM");
+        imu_ok_ = imu_ok;
+    }
+
+    ImuSample s;
+    s.dt = dt;
+    s.imu_ok = imu_ok;
+    s.yaw_deg = t.yaw;
+    s.gyro_dps[0] = t.gx; s.gyro_dps[1] = t.gy; s.gyro_dps[2] = t.gz;
+    s.lin_acc[0] = t.lax; s.lin_acc[1] = t.lay; s.lin_acc[2] = t.laz;
+
+    SafetyEvent ev = SafetyEvent::kNone;
+    ctl_.Step(s, &ev);
+    SendMotor();
+
+    if (ev != SafetyEvent::kNone) {
+        Log(std::string("[IMU] ") + SafetyEventName(ev) + " while " + MotionName(motion_) +
+            " -> motors cut");
+        motion_ = MotionCommand::kStop;
+        if (ev != SafetyEvent::kPivotStall) {
+            obstacle_until_ = now + std::chrono::milliseconds(motion_cfg_.obstacle_hold_ms);
+        }
+    }
+    if (ctl_.sign_fault() && !warned_sign_) {
+        warned_sign_ = true;
+        Log("[IMU] WARN DMP yaw and gyro disagree in sign -> heading hold disabled; "
+            "flip yaw_sign (or gyro_sign) in the motion config");
+    }
 }
 
 void Esp32Hardware::SetLinkUp() {
@@ -216,6 +274,8 @@ void Esp32Hardware::SetLinkDown(const char* why) {
     PublishDistance(-1);
     if (!link_up_) return;
     link_up_ = false;
+    ctl_.Halt();
+    obstacle_until_ = {};
     Log(std::string("[SERIAL] link lost (") + why +
         ") -> STOP, distance invalid");
     SendStop();  // may fail; the ESP32 500 ms failsafe is the backstop
@@ -243,7 +303,9 @@ void Esp32Hardware::SendMotor() {
         left = cal_left_;
         right = cal_right_;
     } else {
-        Speeds(motion_, left, right);
+        const MotorOutput o = ctl_.last_output();
+        left = o.left;
+        right = o.right;
     }
     const esp32::CmdMotorPayload payload{
         static_cast<std::int16_t>(ClampDuty(left)),
@@ -260,6 +322,8 @@ void Esp32Hardware::SendServo() {
 void Esp32Hardware::SetMotion(MotionCommand m) {
     cal_motor_override_ = false;
     motion_ = m;
+    if (m == MotionCommand::kStop) ctl_.Halt();  // stop is immediate, no ramp
+    else ctl_.SetMotion(m);
     if (link_up_) SendMotor();
 }
 
@@ -280,6 +344,21 @@ void Esp32Hardware::UpdateConfig(const SerialConfig& cfg) {
         next_open_ = std::chrono::steady_clock::now();
     }
     cfg_ = cfg;
+    SyncController();
+}
+
+void Esp32Hardware::UpdateMotion(const MotionSettings& m) {
+    motion_cfg_ = m;
+    SyncController();
+}
+
+void Esp32Hardware::SyncController() {
+    MotionControlConfig c = motion_cfg_.ctl;
+    c.speed_drive = cfg_.drive_speed;
+    c.speed_turn = cfg_.turn_speed;
+    c.speed_patrol = cfg_.patrol_speed;
+    ctl_.config() = c;
+    ctl_.estimator().config() = motion_cfg_.est;
 }
 
 void Esp32Hardware::SendCalibrationServo(int deg) {
@@ -294,34 +373,11 @@ void Esp32Hardware::SendCalibrationMotor(int left, int right) {
     cal_left_ = ClampDuty(left);
     cal_right_ = ClampDuty(right);
     cal_motor_override_ = (cal_left_ != 0 || cal_right_ != 0);
-    if (!cal_motor_override_) motion_ = MotionCommand::kStop;
-    if (link_up_) SendMotor();
-}
-
-void Esp32Hardware::Speeds(MotionCommand m, int& left, int& right) const {
-    switch (m) {
-        case MotionCommand::kStop:
-            left = right = 0;
-            break;
-        case MotionCommand::kPatrol:
-            left = right = cfg_.patrol_speed;
-            break;
-        case MotionCommand::kForward:
-            left = right = cfg_.drive_speed;
-            break;
-        case MotionCommand::kBack:
-            left = right = -cfg_.drive_speed;
-            break;
-        case MotionCommand::kLeft:  // pivot left
-            left = -cfg_.turn_speed;
-            right = cfg_.turn_speed;
-            break;
-        case MotionCommand::kRight:  // pivot right
-        case MotionCommand::kTurn:   // timed avoidance turn
-            left = cfg_.turn_speed;
-            right = -cfg_.turn_speed;
-            break;
+    if (!cal_motor_override_) {
+        motion_ = MotionCommand::kStop;
+        ctl_.Halt();
     }
+    if (link_up_) SendMotor();
 }
 
 void Esp32Hardware::Tick() {

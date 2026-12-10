@@ -305,7 +305,10 @@ int RunCalibrationMode(trashtalk::RobotSettings& settings,
                 } else if (!trashtalk::SetRobotSettingByKey(settings, key, val, err)) {
                     std::cout << "[CAL] ERROR: " << err << std::endl;
                 } else {
-                    if (esp) esp->UpdateConfig(settings.serial);
+                    if (esp) {
+                        esp->UpdateConfig(settings.serial);
+                        esp->UpdateMotion(settings.motion);
+                    }
                     std::cout << "[CAL] set " << key << "=" << val << std::endl;
                 }
             } else if (cmd == "lid") {
@@ -447,7 +450,7 @@ int main(int argc, char** argv) {
     trashtalk::MockHardware mock;
     std::unique_ptr<trashtalk::Esp32Hardware> esp;
     if (!serial_device.empty()) {
-        esp = std::make_unique<trashtalk::Esp32Hardware>(settings.serial);
+        esp = std::make_unique<trashtalk::Esp32Hardware>(settings.serial, settings.motion);
     }
     trashtalk::HardwareIface* hw_impl = esp ? static_cast<trashtalk::HardwareIface*>(esp.get())
                                             : static_cast<trashtalk::HardwareIface*>(&mock);

@@ -19,6 +19,7 @@
 #include "esp32_protocol.hpp"
 #include "event.hpp"
 #include "hardware_iface.hpp"
+#include "motion_control.hpp"
 
 namespace trashtalk {
 
@@ -44,6 +45,17 @@ struct SerialConfig {
     std::chrono::milliseconds reopen_interval{1000};
 };
 
+// IMU closed-loop settings (heading hold, turn-rate PI, stall/bump). Base
+// speeds come from SerialConfig (drive/turn/patrol_speed).
+struct MotionSettings {
+    MotionControlConfig ctl{};
+    VelocityEstimatorConfig est{};
+    int obstacle_hold_ms{1500};  // report "distance 0" this long after bump/stall
+
+    // SerialConfig speeds are already raw duty, so don't remap them by default.
+    MotionSettings() { ctl.min_duty = 0; }
+};
+
 /// Clamp a lid servo command angle to the configured safe range and [0, 180].
 int ClampLidAngle(int deg, const SerialConfig& cfg);
 
@@ -52,7 +64,7 @@ bool IsSupportedSerialBaud(int baud);
 
 class Esp32Hardware : public HardwareIface {
 public:
-    explicit Esp32Hardware(SerialConfig cfg);
+    explicit Esp32Hardware(SerialConfig cfg, MotionSettings motion = {});
     ~Esp32Hardware() override;
 
     void SetMotion(MotionCommand m) override;
@@ -70,6 +82,8 @@ public:
     bool link_up() const { return link_up_; }
     int last_distance_cm() const { return published_any_ ? last_published_cm_ : -1; }
     void UpdateConfig(const SerialConfig& cfg);
+    void UpdateMotion(const MotionSettings& m);
+    const MotionController& controller() const { return ctl_; }
     void SendCalibrationServo(int deg);
     void SendCalibrationMotor(int left, int right);
 
@@ -83,13 +97,22 @@ private:
     void SendServo();
     void PublishDistance(int cm);
     void HandleTelemetry(const std::uint8_t* payload, std::uint8_t len);
-    void Speeds(MotionCommand m, int& left, int& right) const;
+    void StepController(const esp32::TelemetryPayload& t,
+                        std::chrono::steady_clock::time_point now);
+    void SyncController();
     void SetLinkUp();
     void SetLinkDown(const char* why);
     int LidDegrees() const;
     int ClampLid(int deg) const;
 
     SerialConfig cfg_;
+    MotionSettings motion_cfg_;
+    MotionController ctl_;
+    std::chrono::steady_clock::time_point obstacle_until_{};
+    std::uint32_t last_esp_ms_{0};
+    bool have_esp_ms_{false};
+    bool warned_sign_{false};
+    bool imu_ok_{false};
     std::function<void(const Event&)> sink_;
     int fd_{-1};
     bool link_up_{false};

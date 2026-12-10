@@ -14,6 +14,7 @@ struct RobotSettings {
     ControllerConfig controller{};
     SerialConfig serial{};
     BridgeConfig bridge{};
+    MotionSettings motion{};
 };
 
 /// Validate all calibration and safety bounds; returns false and sets err on failure.

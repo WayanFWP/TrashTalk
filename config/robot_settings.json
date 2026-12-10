@@ -30,5 +30,46 @@
     "vision_stale_ms": 2000,
     "default_speech_timeout_ms": 12000,
     "manual_lid_toggle_ms": 300
+  },
+  // IMU closed loop (runs on the Pi from ESP32 telemetry). Base speeds come from
+  // serial.drive_speed / turn_speed / patrol_speed. Tune live: `--calibrate`, `set <key> <val>`.
+  "motion": {
+    "closed_loop": true,           // false = plain open-loop duty, IMU ignored
+    "min_duty": 0,                 // duty where the motors start to turn; >0 remaps 1..255 onto min_duty..255
+    "slew_per_s": 900,             // ramp limit, duty/s
+    "trim_left": 100,              // percent 50..100: lower the STRONGER motor if open loop pulls to one side
+    "trim_right": 100,
+    // IMU mounting (bring-up: turn robot LEFT by hand -> heading rises; if the robot spins, flip yaw_sign)
+    "imu_fwd_axis": 0,             // MPU6050 axis to the robot front: 0=X 1=Y 2=Z
+    "imu_fwd_sign": 1,
+    "imu_yaw_axis": 2,             // axis pointing up
+    "gyro_sign": 1,
+    "yaw_sign": -1,                // DMP yaw is clockwise-positive
+    // heading hold for FORWARD / BACK / PATROL (duty per degree)
+    "heading_kp": 4.0,             // wobbles left-right -> lower kp or raise kd
+    "heading_ki": 1.0,             // removes a steady pull to one side
+    "heading_kd": 0.25,
+    "heading_corr_max": 80,        // max +/- correction per side
+    "heading_i_max": 40,
+    // turn rate for LEFT / RIGHT / TURN (duty per deg/s)
+    "turn_rate_dps": 90,
+    "rate_kp": 1.0,
+    "rate_ki": 6.0,
+    "rate_i_max": 85,
+    // bump / stall -> motors cut, FSM sees "distance 0" -> STOP + TURN
+    "stall_detect": true,
+    "stall_acc_dev": 0.05,         // accel std-dev: between cruising and pushing-a-wall values
+    "stall_time_s": 0.7,
+    "stall_pwm_frac": 0.30,
+    "bump_decel_mps2": 7.0,        // raise if it false-triggers
+    "obstacle_hold_ms": 1500,
+    // speed estimator (no encoders; used for stall/bump)
+    "est_v_max_mps": 0.50,
+    "est_deadband": 0.20,
+    "est_model_tau_s": 0.30,
+    "est_fuse_tc_s": 0.6,
+    "est_still_gyro_dps": 2.0,
+    "est_still_acc_dev": 0.12,
+    "est_still_hold_s": 0.25
   }
 }

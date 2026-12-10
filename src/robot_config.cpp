@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -76,6 +77,100 @@ std::string JsonEscape(const std::string& s) {
         out.push_back(c);
     }
     return out;
+}
+
+
+// One row per "motion" key; exactly one of i/f/b is set. Drives load, `set`,
+// save and `show`, so a new tunable is a single line here.
+struct MotionField {
+    const char* key;
+    int* i;
+    float* f;
+    bool* b;
+    double lo, hi;
+};
+
+std::vector<MotionField> MotionFields(MotionSettings& m) {
+    MotionControlConfig& c = m.ctl;
+    VelocityEstimatorConfig& e = m.est;
+    return {
+        {"closed_loop", nullptr, nullptr, &c.closed_loop, 0, 0},
+        {"min_duty", &c.min_duty, nullptr, nullptr, 0, 200},
+        {"slew_per_s", nullptr, &c.slew_per_s, nullptr, 1, 10000},
+        {"trim_left", &c.trim_l, nullptr, nullptr, 50, 100},
+        {"trim_right", &c.trim_r, nullptr, nullptr, 50, 100},
+        {"imu_fwd_axis", &c.fwd_axis, nullptr, nullptr, 0, 2},
+        {"imu_fwd_sign", nullptr, &c.fwd_sign, nullptr, -1, 1},
+        {"imu_yaw_axis", &c.yaw_axis, nullptr, nullptr, 0, 2},
+        {"gyro_sign", nullptr, &c.gyro_sign, nullptr, -1, 1},
+        {"yaw_sign", nullptr, &c.yaw_sign, nullptr, -1, 1},
+        {"heading_kp", nullptr, &c.heading_kp, nullptr, 0, 100},
+        {"heading_ki", nullptr, &c.heading_ki, nullptr, 0, 100},
+        {"heading_kd", nullptr, &c.heading_kd, nullptr, 0, 100},
+        {"heading_corr_max", nullptr, &c.heading_corr_max, nullptr, 0, 255},
+        {"heading_i_max", nullptr, &c.heading_i_max, nullptr, 0, 255},
+        {"turn_rate_dps", nullptr, &c.turn_rate_dps, nullptr, 10, 360},
+        {"rate_kp", nullptr, &c.rate_kp, nullptr, 0, 100},
+        {"rate_ki", nullptr, &c.rate_ki, nullptr, 0, 100},
+        {"rate_i_max", nullptr, &c.rate_i_max, nullptr, 0, 255},
+        {"stall_detect", nullptr, nullptr, &c.stall_detect, 0, 0},
+        {"stall_acc_dev", nullptr, &e.still_acc_dev_driving, nullptr, 0, 2},
+        {"stall_time_s", nullptr, &e.stall_time_s, nullptr, 0.1, 10},
+        {"stall_pwm_frac", nullptr, &e.stall_pwm_frac, nullptr, 0, 1},
+        {"bump_decel_mps2", nullptr, &c.bump_decel_mps2, nullptr, 0.5, 50},
+        {"obstacle_hold_ms", &m.obstacle_hold_ms, nullptr, nullptr, 0, 10000},
+        {"est_v_max_mps", nullptr, &e.v_max_mps, nullptr, 0.01, 5},
+        {"est_deadband", nullptr, &e.deadband, nullptr, 0, 0.9},
+        {"est_model_tau_s", nullptr, &e.model_tau_s, nullptr, 0.01, 5},
+        {"est_fuse_tc_s", nullptr, &e.fuse_tc_s, nullptr, 0.01, 10},
+        {"est_still_gyro_dps", nullptr, &e.still_gyro_dps, nullptr, 0, 50},
+        {"est_still_acc_dev", nullptr, &e.still_acc_dev, nullptr, 0, 2},
+        {"est_still_hold_s", nullptr, &e.still_hold_s, nullptr, 0, 5},
+    };
+}
+
+// 0 = not a motion key, 1 = applied, -1 = bad value (err set).
+int ApplyMotionSetting(RobotSettings& s, const std::string& section,
+                       const std::string& key, const std::string& val,
+                       bool is_string, std::string& err) {
+    std::string k = key;
+    if (section.empty() && k.rfind("motion.", 0) == 0) k = k.substr(7);
+    else if (!section.empty() && section != "motion") return 0;
+    for (const MotionField& f : MotionFields(s.motion)) {
+        if (k != f.key) continue;
+        const std::string full = "motion." + k;
+        if (is_string) {
+            err = full + ": expected a number or boolean, got a string";
+            return -1;
+        }
+        if (f.b) {
+            if (!ParseBool(val, *f.b)) {
+                err = full + ": expected boolean (true/false/1/0), got '" + val + "'";
+                return -1;
+            }
+            return 1;
+        }
+        char* end = nullptr;
+        const double v = std::strtod(val.c_str(), &end);
+        if (val.empty() || *end != '\0' || v < f.lo || v > f.hi ||
+            (f.i && v != static_cast<int>(v))) {
+            err = full + ": expected " + (f.i ? "integer" : "number") + " in " +
+                  std::to_string(f.lo) + ".." + std::to_string(f.hi) + ", got '" + val + "'";
+            return -1;
+        }
+        if (f.i) *f.i = static_cast<int>(v);
+        else *f.f = static_cast<float>(v);
+        return 1;
+    }
+    return 0;
+}
+
+std::string MotionFieldValue(const MotionField& f) {
+    std::ostringstream o;
+    if (f.b) o << (*f.b ? "true" : "false");
+    else if (f.i) o << *f.i;
+    else o << *f.f;
+    return o.str();
 }
 
 bool ApplySetting(RobotSettings& s, const std::string& section,
@@ -180,8 +275,9 @@ bool ApplySetting(RobotSettings& s, const std::string& section,
         if (!require_int()) return false;
         s.bridge.lid_toggle = std::chrono::milliseconds(iv);
     } else {
-        err = "unknown config key '" + full + "'";
-        return false;
+        const int r = ApplyMotionSetting(s, section, key, val, is_string, err);
+        if (r == 0) err = "unknown config key '" + full + "'";
+        return r == 1;
     }
     return true;
 }
@@ -365,6 +461,16 @@ bool ValidateRobotSettings(const RobotSettings& s, std::string& err) {
         err = "serial timing values invalid (need 0 < keepalive < link_timeout)";
         return false;
     }
+    for (float sg : {s.motion.ctl.fwd_sign, s.motion.ctl.gyro_sign, s.motion.ctl.yaw_sign}) {
+        if (sg != 1.0f && sg != -1.0f) {
+            err = "motion imu_fwd_sign/gyro_sign/yaw_sign must be 1 or -1";
+            return false;
+        }
+    }
+    if (s.motion.ctl.fwd_axis == s.motion.ctl.yaw_axis) {
+        err = "motion imu_fwd_axis and imu_yaw_axis must differ";
+        return false;
+    }
     if (s.bridge.vision_stale.count() <= 0 ||
         s.bridge.default_speech_timeout.count() <= 0 ||
         s.bridge.lid_toggle.count() < 50) {
@@ -439,7 +545,15 @@ bool SaveRobotSettings(const std::string& path, const RobotSettings& s,
             << "    \"default_speech_timeout_ms\": "
             << s.bridge.default_speech_timeout.count() << ",\n"
             << "    \"manual_lid_toggle_ms\": " << s.bridge.lid_toggle.count() << "\n"
-            << "  }\n"
+            << "  },\n"
+            << "  \"motion\": {\n";
+        RobotSettings copy = s;
+        const std::vector<MotionField> fields = MotionFields(copy.motion);
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            out << "    \"" << fields[i].key << "\": " << MotionFieldValue(fields[i])
+                << (i + 1 < fields.size() ? ",\n" : "\n");
+        }
+        out << "  }\n"
             << "}\n";
         out.flush();
         if (!out) {
@@ -495,7 +609,12 @@ std::string FormatRobotSettings(const RobotSettings& s) {
         << "\n[CAL] bridge:"
         << " vision_stale_ms=" << s.bridge.vision_stale.count()
         << " default_speech_timeout_ms=" << s.bridge.default_speech_timeout.count()
-        << " manual_lid_toggle_ms=" << s.bridge.lid_toggle.count();
+        << " manual_lid_toggle_ms=" << s.bridge.lid_toggle.count()
+        << "\n[CAL] motion:";
+    RobotSettings copy = s;
+    for (const MotionField& f : MotionFields(copy.motion)) {
+        out << " " << f.key << "=" << MotionFieldValue(f);
+    }
     return out.str();
 }
 
