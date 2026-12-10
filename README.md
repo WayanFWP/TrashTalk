@@ -363,7 +363,9 @@ robotic: widen the `open_*_pct` and `syllable_*_ms` ranges. Edit with
   then reports done), settle `avoid_settle_ms`, read the sonar. Clear (> 35 cm):
   patrol. Still blocked: back up `avoid_back_ms` (no rear sensor, keep it short)
   and turn again, up to `max_turn_attempts`, then wait for a clear reading.
-  Without IMU the turn is timed. If done never comes, `avoid_turn_timeout_ms`
+  A patrolling robot keeps driving through the 25-35 cm band (the band only
+  delays resuming a stopped robot); sonar readings during the turn do not
+  interrupt it. Without IMU the turn is timed. If done never comes, `avoid_turn_timeout_ms`
   ends it. `turn_duration_ms` is only the mock/timed fallback.
 - **Bench mode:** `serial.sonar_to_fsm false` (wheels lifted) hides sonar and
   bump/stall obstacles from the FSM: no patrol, no avoidance. It logs a warning

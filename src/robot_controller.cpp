@@ -145,6 +145,7 @@ void RobotController::UpdateAvoidance(TimePoint now) {
         // Update() resumes patrol; blocked -> back up and/or turn again.
         avoid_phase_ = AvoidPhase::kIdle;
         const bool blocked = last_distance_cm_ >= 0 && last_distance_cm_ <= cfg_.resume_clear_cm;
+        if (last_distance_cm_ > cfg_.resume_clear_cm) turn_attempts_ = 0;  // clear: re-arm
         if (blocked && turn_attempts_ < cfg_.max_turn_attempts) {
             if (cfg_.avoid_back.count() > 0) {
                 Log("[EVENT] still blocked (" + std::to_string(last_distance_cm_) +
@@ -275,8 +276,13 @@ void RobotController::HandleEvent(const Event& e) {
             }
             if (e.distance_cm <= cfg_.obstacle_threshold_cm) {
                 if (state_ == RobotState::kIdle) {
-                    hw_.SetMotion(MotionCommand::kStop);
-                    StartAvoidance(now_());
+                    // A running avoidance (turn/back/settle) owns the motors: the sonar
+                    // still reads "blocked" while the robot swings away, and must not
+                    // STOP the turn again.
+                    if (avoid_phase_ == AvoidPhase::kIdle) {
+                        hw_.SetMotion(MotionCommand::kStop);
+                        StartAvoidance(now_());
+                    }
                 } else if (state_ == RobotState::kTeleop) {
                     // P1-R09: front sonar blocks forward only; back/turns remain usable.
                     if (hw_.last_motion() == MotionCommand::kForward) {
@@ -285,14 +291,15 @@ void RobotController::HandleEvent(const Event& e) {
                 } else {
                     hw_.SetMotion(MotionCommand::kStop);
                 }
-            } else {
-                CancelAvoidance();
+            } else if (avoid_phase_ == AvoidPhase::kIdle) {
+                // Not avoiding. A reading in the 25-35 cm band must NOT stop a moving
+                // patrol (it would never reach the turn threshold); the band only
+                // delays resuming a stopped robot (DistanceClear in Update()).
                 if (e.distance_cm > cfg_.resume_clear_cm) {
                     turn_attempts_ = 0;  // re-arm avoidance after a clear path
-                } else if (state_ == RobotState::kIdle) {
-                    hw_.SetMotion(MotionCommand::kStop);  // IDLE patrol hysteresis band
                 }
             }
+            // While avoiding, UpdateAvoidance() judges the distance after the turn.
             break;
         }
         case EventType::kTurnDone:

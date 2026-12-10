@@ -336,6 +336,50 @@ void AVOID02() {
           "P5-AVOID-ANGLE", "turn ends on kTurnDone, backs up when blocked, patrols when clear");
 }
 
+void AVOID03() {
+    // Real sonars step through every cm. Driving up to an obstacle must not stop the
+    // patrol in the 25-35 cm band, and a turn must survive readings during the sweep.
+    AngleHardware hw;
+    FakeClock clock;
+    ControllerConfig cfg;
+    cfg.avoid_settle = c::milliseconds(300);
+    RobotController robot(hw, cfg, [&clock] { return clock.t; });
+    auto step = [&](int ms) { clock.advance(c::milliseconds(ms)); Tick(robot); };
+    robot.Post(Distance(60));
+    Tick(robot);
+    bool patrolling = hw.motion == MotionCommand::kPatrol;
+    for (int cm = 59; cm >= 26; --cm) {
+        robot.Post(Distance(cm));
+        step(50);
+        patrolling = patrolling && hw.motion == MotionCommand::kPatrol && hw.turn_writes == 0;
+    }
+    robot.Post(Distance(25));  // threshold: STOP, then TURN
+    Tick(robot);
+    const bool stopped = hw.motion == MotionCommand::kStop;
+    step(150);
+    const bool turning = hw.motion == MotionCommand::kTurn && hw.turn_writes == 1;
+    // Sonar while the robot swings away: still blocked, then in the band, then clear.
+    bool keeps_turning = true;
+    for (int cm : {22, 24, 28, 33, 36, 80}) {
+        robot.Post(Distance(cm));
+        step(100);
+        keeps_turning = keeps_turning && hw.motion == MotionCommand::kTurn && hw.turn_writes == 1;
+    }
+    Event td;
+    td.type = EventType::kTurnDone;
+    robot.Post(td);
+    Tick(robot);
+    step(350);  // settle, reading 80 -> patrol, attempts re-armed
+    const bool resumed = hw.motion == MotionCommand::kPatrol;
+    robot.Post(Distance(20));  // a new obstacle must start a fresh avoidance
+    Tick(robot);
+    step(150);
+    const bool again = hw.turn_writes == 2 && hw.motion == MotionCommand::kTurn;
+    Check(patrolling && stopped && turning && keeps_turning && resumed && again,
+          "P5-AVOID-SWEEP",
+          "patrol passes the 25-35 cm band, turn survives sonar readings, re-arms");
+}
+
 void T12() {
     CountRig rig;
     rig.robot.Post(Distance(40));
@@ -1145,6 +1189,7 @@ int main() {
     T11();
     T12();
     AVOID02();
+    AVOID03();
     HYST01();
     LID01();
     LID02();
