@@ -23,4 +23,9 @@ void MockHardware::SetLid(LidMode l) {
     Log(std::string("[LID] ") + LidName(l) + " (mock)");
 }
 
+void MockHardware::SetLidPercent(int pct) {
+    lid_ = pct >= 50 ? LidMode::kOpen : LidMode::kClosed;
+    Log("[LID] " + std::to_string(pct) + "% (mock)");
+}
+
 }  // namespace trashtalk

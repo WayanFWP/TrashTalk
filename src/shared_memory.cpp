@@ -239,6 +239,7 @@ ShmBridge::ShmBridge(RobotController& robot, HardwareIface& hw, SharedBus& bus,
       bag_(bag),
       clips_(std::move(clips)),
       cfg_(cfg),
+      manual_mouth_(cfg.mouth),
       last_hb_change_(std::chrono::steady_clock::now()) {}
 
 void ShmBridge::AttachMockStartHook() {
@@ -343,8 +344,12 @@ void ShmBridge::Tick() {
         if (!manual_speaking_) {
             manual_speaking_ = true;
             manual_lid_next_ = now;  // first toggle immediately
+            manual_mouth_.Start(now);
         }
-        if (now >= manual_lid_next_) {
+        if (cfg_.mouth.enabled) {
+            const int pct = manual_mouth_.Next(now);
+            if (pct >= 0) hw_.SetLidPercent(pct);
+        } else if (now >= manual_lid_next_) {
             hw_.SetLid(hw_.last_lid() == LidMode::kOpen ? LidMode::kClosed
                                                         : LidMode::kOpen);
             manual_lid_next_ = now + cfg_.lid_toggle;

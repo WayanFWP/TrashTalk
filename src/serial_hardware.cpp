@@ -370,7 +370,18 @@ void Esp32Hardware::SetMotion(MotionCommand m) {
     if (link_up_) SendMotor();
 }
 
+void Esp32Hardware::SetLidPercent(int pct) {
+    pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+    const int deg = ClampLid(cfg_.lid_closed_deg +
+                             pct * (cfg_.lid_open_deg - cfg_.lid_closed_deg) / 100);
+    lid_ = pct >= 50 ? LidMode::kOpen : LidMode::kClosed;  // keeps last_lid()/shm meaningful
+    if (deg == lid_deg_) return;
+    lid_deg_ = deg;
+    if (link_up_) SendServo();
+}
+
 void Esp32Hardware::SetLid(LidMode l) {
+    lid_deg_ = -1;
     lid_ = l;
     if (link_up_) SendServo();
 }
@@ -478,6 +489,7 @@ int Esp32Hardware::ClampLid(int deg) const {
 }
 
 int Esp32Hardware::LidDegrees() const {
+    if (lid_deg_ >= 0) return lid_deg_;
     return ClampLid(lid_ == LidMode::kClosed ? cfg_.lid_closed_deg
                                               : cfg_.lid_open_deg);
 }

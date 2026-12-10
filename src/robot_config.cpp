@@ -131,15 +131,15 @@ std::vector<MotionField> MotionFields(MotionSettings& m) {
 }
 
 // 0 = not a motion key, 1 = applied, -1 = bad value (err set).
-int ApplyMotionSetting(RobotSettings& s, const std::string& section,
-                       const std::string& key, const std::string& val,
-                       bool is_string, std::string& err) {
+int ApplyTableSetting(const std::string& sec, const std::vector<MotionField>& fields,
+                      const std::string& section, const std::string& key,
+                      const std::string& val, bool is_string, std::string& err) {
     std::string k = key;
-    if (section.empty() && k.rfind("motion.", 0) == 0) k = k.substr(7);
-    else if (!section.empty() && section != "motion") return 0;
-    for (const MotionField& f : MotionFields(s.motion)) {
+    if (section.empty() && k.rfind(sec + ".", 0) == 0) k = k.substr(sec.size() + 1);
+    else if (!section.empty() && section != sec) return 0;
+    for (const MotionField& f : fields) {
         if (k != f.key) continue;
-        const std::string full = "motion." + k;
+        const std::string full = sec + "." + k;
         if (is_string) {
             err = full + ": expected a number or boolean, got a string";
             return -1;
@@ -164,6 +164,18 @@ int ApplyMotionSetting(RobotSettings& s, const std::string& section,
         return 1;
     }
     return 0;
+}
+
+std::vector<MotionField> MouthFields(MouthConfig& m) {
+    return {
+        {"enabled", nullptr, nullptr, &m.enabled, 0, 0},
+        {"open_min_pct", &m.open_min_pct, nullptr, nullptr, 0, 100},
+        {"open_max_pct", &m.open_max_pct, nullptr, nullptr, 0, 100},
+        {"syllable_min_ms", &m.syllable_min_ms, nullptr, nullptr, 50, 2000},
+        {"syllable_max_ms", &m.syllable_max_ms, nullptr, nullptr, 50, 2000},
+        {"pause_every", &m.pause_every, nullptr, nullptr, 1, 50},
+        {"pause_ms", &m.pause_ms, nullptr, nullptr, 0, 2000},
+    };
 }
 
 std::string MotionFieldValue(const MotionField& f) {
@@ -276,7 +288,12 @@ bool ApplySetting(RobotSettings& s, const std::string& section,
         if (!require_int()) return false;
         s.bridge.lid_toggle = std::chrono::milliseconds(iv);
     } else {
-        const int r = ApplyMotionSetting(s, section, key, val, is_string, err);
+        int r = ApplyTableSetting("motion", MotionFields(s.motion), section, key, val,
+                                  is_string, err);
+        if (r == 0) {
+            r = ApplyTableSetting("mouth", MouthFields(s.mouth), section, key, val,
+                                  is_string, err);
+        }
         if (r == 0) err = "unknown config key '" + full + "'";
         return r == 1;
     }
@@ -472,6 +489,11 @@ bool ValidateRobotSettings(const RobotSettings& s, std::string& err) {
         err = "motion imu_fwd_axis and imu_yaw_axis must differ";
         return false;
     }
+    if (s.mouth.open_min_pct > s.mouth.open_max_pct ||
+        s.mouth.syllable_min_ms > s.mouth.syllable_max_ms) {
+        err = "mouth min values must not exceed their max values";
+        return false;
+    }
     if (s.bridge.vision_stale.count() <= 0 ||
         s.bridge.default_speech_timeout.count() <= 0 ||
         s.bridge.lid_toggle.count() < 50) {
@@ -554,6 +576,13 @@ bool SaveRobotSettings(const std::string& path, const RobotSettings& s,
             out << "    \"" << fields[i].key << "\": " << MotionFieldValue(fields[i])
                 << (i + 1 < fields.size() ? ",\n" : "\n");
         }
+        out << "  },\n"
+            << "  \"mouth\": {\n";
+        const std::vector<MotionField> mf = MouthFields(copy.mouth);
+        for (std::size_t i = 0; i < mf.size(); ++i) {
+            out << "    \"" << mf[i].key << "\": " << MotionFieldValue(mf[i])
+                << (i + 1 < mf.size() ? ",\n" : "\n");
+        }
         out << "  }\n"
             << "}\n";
         out.flush();
@@ -614,6 +643,10 @@ std::string FormatRobotSettings(const RobotSettings& s) {
         << "\n[CAL] motion:";
     RobotSettings copy = s;
     for (const MotionField& f : MotionFields(copy.motion)) {
+        out << " " << f.key << "=" << MotionFieldValue(f);
+    }
+    out << "\n[CAL] mouth:";
+    for (const MotionField& f : MouthFields(copy.mouth)) {
         out << " " << f.key << "=" << MotionFieldValue(f);
     }
     return out.str();

@@ -16,6 +16,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <set>
 #include <vector>
 
 #include "controller_session.hpp"
@@ -88,11 +89,18 @@ void RunAfterCooldown(RobotController& r, FakeClock& clock) {
     Tick(r);
 }
 
+// Existing lid tests assert the fixed OPEN/CLOSED toggle; mouth mimic has its own tests.
+ControllerConfig LegacyLidConfig() {
+    ControllerConfig c;
+    c.mouth.enabled = false;
+    return c;
+}
+
 struct Rig {
     MockHardware hw;
     FakeClock clock;
     RobotController robot;
-    Rig() : robot(hw, ControllerConfig{}, [this] { return clock.t; }) {}
+    Rig() : robot(hw, LegacyLidConfig(), [this] { return clock.t; }) {}
 };
 
 // Counts every SetMotion call (MockHardware suppresses repeats), so a test can
@@ -115,7 +123,7 @@ struct CountRig {
     CountingHardware hw;
     FakeClock clock;
     RobotController robot;
-    CountRig() : robot(hw, ControllerConfig{}, [this] { return clock.t; }) {}
+    CountRig() : robot(hw, LegacyLidConfig(), [this] { return clock.t; }) {}
 };
 
 void T01() {
@@ -405,6 +413,70 @@ void LID01() {
               toggled_closed && toggled_open,
           "P4-T02",
           "lid opens on MOCKING, toggles only while PLAYING (300 ms)");
+}
+
+struct MouthHardware : CountingHardware {
+    std::vector<int> pcts;
+    void SetLidPercent(int pct) override {
+        pcts.push_back(pct);
+        lid = pct >= 50 ? LidMode::kOpen : LidMode::kClosed;
+    }
+};
+
+void MOUTH01() {
+    // Animator: bounded, varied, has breath pauses, deterministic per seed.
+    MouthConfig cfg;
+    auto run = [&](std::uint32_t seed) {
+        MouthAnimator m(cfg, seed);
+        std::vector<int> out;
+        FakeClock clk;
+        m.Start(clk.t);
+        for (int i = 0; i < 500; ++i) {  // 5 s at 10 ms
+            const int p = m.Next(clk.t);
+            if (p >= 0) out.push_back(p);
+            clk.advance(c::milliseconds(10));
+        }
+        return out;
+    };
+    const std::vector<int> a = run(7);
+    const std::vector<int> b = run(7);
+    bool in_range = !a.empty();
+    int zeros = 0, peaks_ok = 0;
+    std::set<int> distinct(a.begin(), a.end());
+    for (int p : a) {
+        in_range = in_range && p >= 0 && p <= 100;
+        if (p == 0) ++zeros;
+        if (p >= cfg.open_min_pct) ++peaks_ok;
+    }
+    Check(in_range && zeros >= 1 && peaks_ok >= 5 && distinct.size() >= 6 && a == b,
+          "P4-MOUTH-ANIM", "bounded, varied, pauses present, deterministic per seed");
+}
+
+void MOUTH02() {
+    // FSM: mouth moves only while PLAYING, and every exit ends CLOSED.
+    MouthHardware hw;
+    FakeClock clock;
+    RobotController robot(hw, ControllerConfig{}, [&clock] { return clock.t; });
+    robot.Post(Present());
+    Tick(robot);
+    clock.advance(c::seconds(1));
+    Tick(robot);
+    const bool still_before_playing = hw.pcts.empty();
+    robot.Post(Playing(1));
+    for (int i = 0; i < 40; ++i) {  // 2 s
+        clock.advance(c::milliseconds(50));
+        Tick(robot);
+    }
+    const std::set<int> distinct(hw.pcts.begin(), hw.pcts.end());
+    const bool moved = distinct.size() >= 4;
+    robot.Post(Done(1));
+    Tick(robot);
+    const std::size_t n_after_done = hw.pcts.size();
+    clock.advance(c::seconds(1));
+    Tick(robot);
+    Check(still_before_playing && moved && hw.lid == LidMode::kClosed &&
+              hw.pcts.size() == n_after_done,
+          "P4-MOUTH-FSM", "mouth animates only while PLAYING and ends CLOSED");
 }
 
 void LID02() {
@@ -787,17 +859,22 @@ void CFG02() {
     std::string err;
     const bool shipped = LoadRobotSettings("config/robot_settings.json", st, err);
     const bool set_ok = SetRobotSettingByKey(st, "motion.heading_kp", "2.5", err) &&
-                        SetRobotSettingByKey(st, "closed_loop", "false", err);
+                        SetRobotSettingByKey(st, "closed_loop", "false", err) &&
+                        SetRobotSettingByKey(st, "mouth.open_max_pct", "80", err) &&
+                        SetRobotSettingByKey(st, "mouth.enabled", "false", err);
     RobotSettings before = st;
     const bool bad = !SetRobotSettingByKey(st, "yaw_sign", "0.5", err) &&
                      !SetRobotSettingByKey(st, "imu_fwd_axis", "3", err) &&
                      !SetRobotSettingByKey(st, "motion.nope", "1", err) &&
+                     !SetRobotSettingByKey(st, "mouth.open_min_pct", "95", err) &&  // > max 80
+                     !SetRobotSettingByKey(st, "mouth.pause_every", "0", err) &&
                      st.motion.ctl.yaw_sign == before.motion.ctl.yaw_sign;
     const std::string path = "/tmp/trashtalk_cfg2_" + std::to_string(::getpid()) + ".json";
     RobotSettings back;
     const bool rt = SaveRobotSettings(path, st, err) && LoadRobotSettings(path, back, err) &&
                     back.motion.ctl.heading_kp == 2.5f && !back.motion.ctl.closed_loop &&
-                    back.motion.ctl.yaw_sign == -1.0f && back.motion.est.stall_time_s == 0.7f;
+                    back.motion.ctl.yaw_sign == -1.0f && back.motion.est.stall_time_s == 0.7f &&
+                    back.mouth.open_max_pct == 80 && !back.mouth.enabled;
     std::remove(path.c_str());
     Check(shipped && set_ok && bad && rt, "P5-MOTION-CFG", err.c_str());
 }
@@ -993,6 +1070,8 @@ int main() {
     PROTO01();
     LINK01();
     ZERO01();
+    MOUTH01();
+    MOUTH02();
     SESS01();
     SAY01();
     SAY_LOCK01();

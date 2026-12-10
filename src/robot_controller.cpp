@@ -80,7 +80,8 @@ const char* StateName(RobotState s) {
 
 RobotController::RobotController(HardwareIface& hw, ControllerConfig cfg,
                                  std::function<TimePoint()> clock)
-    : hw_(hw), cfg_(cfg), now_(clock ? std::move(clock) : std::chrono::steady_clock::now) {
+    : hw_(hw), cfg_(cfg), now_(clock ? std::move(clock) : std::chrono::steady_clock::now),
+      mouth_(cfg.mouth) {
     hw_.SetLid(LidMode::kClosed);  // P4-R13: known lid state at startup
     Log("[STATE] IDLE");
 }
@@ -298,7 +299,9 @@ void RobotController::HandleEvent(const Event& e) {
             audio_playing_ = true;
             next_lid_toggle_ = now_() + std::chrono::duration_cast<TimePoint::duration>(
                                             cfg_.lid_toggle);
-            Log("[LID] speaking (toggle OPEN/CLOSED)");
+            mouth_.Start(now_());
+            Log(cfg_.mouth.enabled ? "[LID] speaking (mouth mimic)"
+                                   : "[LID] speaking (toggle OPEN/CLOSED)");
             break;
         }
         case EventType::kTtsDone:
@@ -343,7 +346,10 @@ void RobotController::Update() {
         TransitionTo(RobotState::kIdle);
     }
     // P4-R04/P4-R10: lid toggles only while the worker confirms PLAYING.
-    if (state_ == RobotState::kMocking && audio_playing_ && now >= next_lid_toggle_) {
+    if (state_ == RobotState::kMocking && audio_playing_ && cfg_.mouth.enabled) {
+        const int pct = mouth_.Next(now);
+        if (pct >= 0) hw_.SetLidPercent(pct);
+    } else if (state_ == RobotState::kMocking && audio_playing_ && now >= next_lid_toggle_) {
         hw_.SetLid(hw_.last_lid() == LidMode::kOpen ? LidMode::kClosed
                                                     : LidMode::kOpen);
         next_lid_toggle_ = now + std::chrono::duration_cast<TimePoint::duration>(

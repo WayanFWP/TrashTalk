@@ -72,5 +72,16 @@
     "est_still_gyro_dps": 2.0,
     "est_still_acc_dev": 0.12,
     "est_still_hold_s": 0.25
+  },
+  // Mouth mimic: lid moves through varied angles while the robot speaks.
+  // Percent = share of the closed..open travel (serial.lid_closed_deg..lid_open_deg).
+  "mouth": {
+    "enabled": true,               // false = old OPEN/CLOSED toggle every lid_toggle_ms
+    "open_min_pct": 35,            // each syllable opens to a random value in this range
+    "open_max_pct": 100,
+    "syllable_min_ms": 150,        // servo is slow: jittery lid -> raise these
+    "syllable_max_ms": 320,
+    "pause_every": 5,              // closed breath after 1..N syllables
+    "pause_ms": 250
   }
 }

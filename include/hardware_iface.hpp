@@ -19,6 +19,8 @@ public:
     virtual ~HardwareIface() = default;
     virtual void SetMotion(MotionCommand m) = 0;
     virtual void SetLid(LidMode l) = 0;
+    // Lid opening 0..100 % of the calibrated closed..open travel (mouth mimic).
+    virtual void SetLidPercent(int pct) { SetLid(pct >= 50 ? LidMode::kOpen : LidMode::kClosed); }
     virtual MotionCommand last_motion() const = 0;
     virtual LidMode last_lid() const = 0;
     // Optional per-loop hook for real hardware: keepalive frames, serial
@@ -31,6 +33,7 @@ class MockHardware : public HardwareIface {
 public:
     void SetMotion(MotionCommand m) override;
     void SetLid(LidMode l) override;
+    void SetLidPercent(int pct) override;
     MotionCommand last_motion() const override { return motion_; }
     LidMode last_lid() const override { return lid_; }
 

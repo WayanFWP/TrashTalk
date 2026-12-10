@@ -12,6 +12,7 @@
 
 #include "event.hpp"
 #include "hardware_iface.hpp"
+#include "mouth_animator.hpp"
 
 namespace trashtalk {
 
@@ -29,6 +30,7 @@ struct ControllerConfig {
     int max_turn_attempts{3};                       // then wait for a clear reading
     std::chrono::milliseconds lid_toggle{300};      // speaking toggle (250-400 ms)
     bool allow_motion_during_manual_speech{false};  // Phase 4 §8 demo default: STOP
+    MouthConfig mouth{};                            // speaking lid animation
 };
 
 class RobotController {
@@ -96,6 +98,7 @@ private:
     bool audio_playing_{false};             // lid may animate only while true
     bool manual_speech_active_{false};      // manual say active in TELEOP
     TimePoint next_lid_toggle_{};
+    MouthAnimator mouth_;
 };
 
 }  // namespace trashtalk

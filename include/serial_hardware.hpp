@@ -70,6 +70,7 @@ public:
 
     void SetMotion(MotionCommand m) override;
     void SetLid(LidMode l) override;
+    void SetLidPercent(int pct) override;
     MotionCommand last_motion() const override { return motion_; }
     LidMode last_lid() const override { return lid_; }
 
@@ -128,6 +129,7 @@ private:
     bool open_failure_logged_{false};
     MotionCommand motion_{MotionCommand::kStop};
     LidMode lid_{LidMode::kClosed};
+    int lid_deg_{-1};  // mouth-mimic angle; -1 = use lid_ (closed/open)
     int last_published_cm_{0};
     bool published_any_{false};
     bool cal_motor_override_{false};

@@ -82,6 +82,7 @@ turn_test [ms]           timed turn pulse (default turn_duration_ms)
 pulse <left> <right> <ms> timed motor pulse (-255..255, 50..3000 ms)
 stop                     stop motors immediately
 sonar | status           show link, distance, lid, and motor state
+mouth [ms]               run the mouth-mimic lid animation (default 3000 ms)
 imu                      live IMU readout (heading, yaw rate, accel, still/stall)
 imu_zero                 zero yaw + re-learn IMU bias (robot must be still)
 save [path]              persist settings (default config/robot_settings.json)
@@ -123,6 +124,13 @@ The face/LCD output is removed; the lid is the only expressive output.
   300 ms **only after** the audio worker reports `PLAYING` for the active
   request. Every exit (done/error/cancel/timeout/takeover) explicitly sends
   CLOSED.
+- **Mouth mimic.** While audio is `PLAYING` (FSM `MOCKING` and manual `say`),
+  the lid does not just flip open/closed: each "syllable" opens to a random
+  amount and dips back, with a short closed pause every few syllables. Angles
+  are percentages of the calibrated `lid_closed_deg`..`lid_open_deg` travel.
+  It is a rhythm pattern, not synced to loudness. Test it without audio with
+  `mouth 3000` in `--calibrate`. Set `mouth.enabled false` for the old
+  `lid_toggle_ms` toggle.
 - `lid_mode` in shm is `0` CLOSED / `1` OPEN. Offset 44 (the legacy `face_mode`)
   stays reserved and is always 0; the block version remains 1.
 - Calibrate `serial.lid_closed_deg` (default 20), `serial.lid_open_deg`
@@ -316,3 +324,18 @@ on your floor). Gains apply at once; speed changes apply from the next motion co
 Heading hold lines up with where the robot faced when the move started, so it
 corrects drift, not a wrong starting direction. Turns are rate-controlled, not
 angle-controlled: the FSM still times them with `turn_duration_ms`.
+
+### Mouth mimic keys (`mouth` section)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | true | false = fixed OPEN/CLOSED toggle every `lid_toggle_ms` |
+| `open_min_pct` / `open_max_pct` | 35 / 100 | each syllable opens to a random value in this range |
+| `syllable_min_ms` / `syllable_max_ms` | 150 / 320 | length of one syllable (open + dip) |
+| `pause_every` | 5 | closed breath after 1..N syllables |
+| `pause_ms` | 250 | length of that breath |
+
+Lid jitters or never reaches its angles: raise `syllable_min_ms` (the servo
+needs about 100 ms per 60°). Opens too wide: lower `open_max_pct`. Looks too
+robotic: widen the `open_*_pct` and `syllable_*_ms` ranges. Edit with
+`set <key> <value>` in `--calibrate`, then `save`.

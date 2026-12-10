@@ -15,6 +15,7 @@ struct RobotSettings {
     SerialConfig serial{};
     BridgeConfig bridge{};
     MotionSettings motion{};
+    MouthConfig mouth{};  // copied into controller.mouth / bridge.mouth at startup
 };
 
 /// Validate all calibration and safety bounds; returns false and sets err on failure.

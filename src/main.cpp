@@ -30,6 +30,7 @@
 #include "controller_session.hpp"
 #include "robot_config.hpp"
 #include "robot_controller.hpp"
+#include "mouth_animator.hpp"
 #include "serial_hardware.hpp"
 #include "shared_memory.hpp"
 #include "web_server.hpp"
@@ -216,6 +217,7 @@ void PrintCalibrateHelp() {
         << "  pulse <left> <right> <ms> timed motor pulse (-255..255, <= 3000 ms)\n"
         << "  stop                     stop motors immediately\n"
         << "  sonar | status           show link status, sonar distance, lid state\n"
+        << "  mouth [ms]               run the mouth-mimic lid animation (default 3000 ms)\n"
         << "  imu                      live IMU readout (heading, yaw rate, accel, still/stall)\n"
         << "  imu_zero                 zero yaw + re-learn IMU bias (robot must be still)\n"
         << "  save [path]              save settings to config JSON\n"
@@ -249,11 +251,26 @@ int RunCalibrationMode(trashtalk::RobotSettings& settings,
         }
     };
 
+    bool mouth_active = false;
+    std::chrono::steady_clock::time_point mouth_deadline{};
+    trashtalk::MouthAnimator mouth(settings.mouth);
+
     std::string pending;
     char buf[512];
     bool running = true;
     while (running) {
         hw.Tick();
+        if (mouth_active) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= mouth_deadline) {
+                mouth_active = false;
+                hw.SetLid(trashtalk::LidMode::kClosed);
+                std::cout << "[CAL] mouth done -> lid CLOSED" << std::endl;
+            } else {
+                const int pct = mouth.Next(now);
+                if (pct >= 0) hw.SetLidPercent(pct);
+            }
+        }
         if (pulse_active && std::chrono::steady_clock::now() >= pulse_deadline) {
             stop_pulse();
         }
@@ -379,7 +396,17 @@ int RunCalibrationMode(trashtalk::RobotSettings& settings,
                                  std::chrono::milliseconds(ms);
                 std::cout << "[CAL] pulse L=" << l << " R=" << r
                           << " duration=" << ms << " ms" << std::endl;
+            } else if (cmd == "mouth") {
+                int ms = 3000;
+                in >> ms;
+                if (ms < 200 || ms > 30000) ms = 3000;
+                mouth.SetConfig(settings.mouth);
+                mouth.Start(std::chrono::steady_clock::now());
+                mouth_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+                mouth_active = true;
+                std::cout << "[CAL] mouth mimic for " << ms << " ms" << std::endl;
             } else if (cmd == "stop") {
+                mouth_active = false;
                 pulse_active = false;
                 hw.SetMotion(MotionCommand::kStop);
                 std::cout << "[CAL] STOP" << std::endl;
@@ -468,6 +495,8 @@ int main(int argc, char** argv) {
         return RunCalibrationMode(settings, config_path, hw, esp.get());
     }
 
+    settings.controller.mouth = settings.mouth;
+    settings.bridge.mouth = settings.mouth;
     RobotController robot(hw, settings.controller);
     if (esp) {
         // Link-loss / sonar-invalid events enter the FSM through the same queue

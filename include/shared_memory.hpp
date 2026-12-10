@@ -74,6 +74,7 @@ struct BridgeConfig {
     std::chrono::milliseconds vision_stale{2000};             // heartbeat silence
     std::chrono::milliseconds default_speech_timeout{12000};  // empty manifest
     std::chrono::milliseconds lid_toggle{300};                // manual say animation
+    MouthConfig mouth{};                                      // manual say mouth mimic
 };
 
 // Glue between the FSM and the shm block. Runs on the main loop only.
@@ -127,6 +128,7 @@ private:
     std::uint32_t playing_announced_{0};         // FSM request whose PLAYING was forwarded
     bool manual_speaking_{false};                // manual say lid animation
     std::chrono::steady_clock::time_point manual_lid_next_{};
+    MouthAnimator manual_mouth_;
 
     int vision_level_{0};  // last level posted to the FSM
     std::uint32_t last_hb_{0};
