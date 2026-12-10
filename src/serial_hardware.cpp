@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 
@@ -213,6 +214,7 @@ void Esp32Hardware::HandleTelemetry(const std::uint8_t* payload,
 // One closed-loop step per telemetry frame, using the ESP32's own clock for dt.
 void Esp32Hardware::StepController(const esp32::TelemetryPayload& t,
                                    std::chrono::steady_clock::time_point now) {
+    if (zeroing_) FeedZeroing(t, now);
     if (cal_motor_override_) return;  // calibration drives raw duty
     float dt = 0.05f;
     if (have_esp_ms_) {
@@ -220,6 +222,7 @@ void Esp32Hardware::StepController(const esp32::TelemetryPayload& t,
             Log("[IMU] ESP32 reset detected -> controller restarted");
             ctl_.Halt();
             ctl_.SetMotion(motion_);
+            ZeroImu();
         } else {
             dt = (t.t_ms - last_esp_ms_) * 1e-3f;
         }
@@ -268,6 +271,46 @@ void Esp32Hardware::SetLinkUp() {
     lid_ = LidMode::kClosed;
     SendServo();
     SendMotor();
+    ZeroImu();
+}
+
+void Esp32Hardware::ZeroImu() {
+    if (motion_cfg_.imu_zero_ms <= 0 || !link_up_) return;
+    WriteFrame(esp32::kCmdResetYaw, nullptr, 0);
+    zeroing_ = true;
+    zero_n_ = 0;
+    zero_a_ = zero_g_[0] = zero_g_[1] = zero_g_[2] = 0;
+    zero_until_ = std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(motion_cfg_.imu_zero_ms);
+    Log("[IMU] zeroing yaw and bias, keep the robot still...");
+}
+
+// Averages the still robot's gyro/accel; those means are the sensor biases.
+void Esp32Hardware::FeedZeroing(const esp32::TelemetryPayload& t,
+                                std::chrono::steady_clock::time_point now) {
+    const MotionControlConfig& c = motion_cfg_.ctl;
+    const float g[3] = {t.gx, t.gy, t.gz};
+    const float a[3] = {t.lax, t.lay, t.laz};
+    const bool moved = motion_ != MotionCommand::kStop || cal_motor_override_ ||
+                       !(t.flags & esp32::kFlagImuOk) ||
+                       std::fabs(g[c.yaw_axis]) > 5.0f;
+    if (moved) {
+        zeroing_ = false;
+        Log("[IMU] zeroing skipped: robot moved or IMU not ready (use `imu_zero` in --calibrate)");
+        return;
+    }
+    for (int i = 0; i < 3; ++i) zero_g_[i] += g[i];
+    zero_a_ += c.fwd_sign * a[c.fwd_axis];
+    ++zero_n_;
+    if (now < zero_until_) return;
+    zeroing_ = false;
+    if (zero_n_ < 5) return;
+    const float gb[3] = {static_cast<float>(zero_g_[0] / zero_n_),
+                         static_cast<float>(zero_g_[1] / zero_n_),
+                         static_cast<float>(zero_g_[2] / zero_n_)};
+    ctl_.estimator().SetBiases(static_cast<float>(zero_a_ / zero_n_), gb);
+    Log("[IMU] zeroed: gyro bias " + std::to_string(gb[0]) + "/" + std::to_string(gb[1]) +
+        "/" + std::to_string(gb[2]) + " dps (" + std::to_string(zero_n_) + " samples)");
 }
 
 void Esp32Hardware::SetLinkDown(const char* why) {

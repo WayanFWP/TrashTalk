@@ -50,6 +50,7 @@ struct SerialConfig {
 struct MotionSettings {
     MotionControlConfig ctl{};
     VelocityEstimatorConfig est{};
+    int imu_zero_ms{1000};       // zero yaw + learn gyro/accel bias this long at link-up (0 = off)
     int obstacle_hold_ms{1500};  // report "distance 0" this long after bump/stall
 
     // SerialConfig speeds are already raw duty, so don't remap them by default.
@@ -83,6 +84,7 @@ public:
     int last_distance_cm() const { return published_any_ ? last_published_cm_ : -1; }
     void UpdateConfig(const SerialConfig& cfg);
     void UpdateMotion(const MotionSettings& m);
+    void ZeroImu();  // reset yaw + re-learn biases; robot must stand still
     const MotionController& controller() const { return ctl_; }
     void SendCalibrationServo(int deg);
     void SendCalibrationMotor(int left, int right);
@@ -100,6 +102,8 @@ private:
     void StepController(const esp32::TelemetryPayload& t,
                         std::chrono::steady_clock::time_point now);
     void SyncController();
+    void FeedZeroing(const esp32::TelemetryPayload& t,
+                     std::chrono::steady_clock::time_point now);
     void SetLinkUp();
     void SetLinkDown(const char* why);
     int LidDegrees() const;
@@ -112,6 +116,11 @@ private:
     std::uint32_t last_esp_ms_{0};
     bool have_esp_ms_{false};
     bool warned_sign_{false};
+    bool zeroing_{false};
+    int zero_n_{0};
+    double zero_g_[3]{};
+    double zero_a_{0};
+    std::chrono::steady_clock::time_point zero_until_{};
     bool imu_ok_{false};
     std::function<void(const Event&)> sink_;
     int fd_{-1};

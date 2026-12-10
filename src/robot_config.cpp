@@ -118,6 +118,7 @@ std::vector<MotionField> MotionFields(MotionSettings& m) {
         {"stall_time_s", nullptr, &e.stall_time_s, nullptr, 0.1, 10},
         {"stall_pwm_frac", nullptr, &e.stall_pwm_frac, nullptr, 0, 1},
         {"bump_decel_mps2", nullptr, &c.bump_decel_mps2, nullptr, 0.5, 50},
+        {"imu_zero_ms", &m.imu_zero_ms, nullptr, nullptr, 0, 10000},
         {"obstacle_hold_ms", &m.obstacle_hold_ms, nullptr, nullptr, 0, 10000},
         {"est_v_max_mps", nullptr, &e.v_max_mps, nullptr, 0.01, 5},
         {"est_deadband", nullptr, &e.deadband, nullptr, 0, 0.9},

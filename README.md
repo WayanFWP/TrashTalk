@@ -83,6 +83,7 @@ pulse <left> <right> <ms> timed motor pulse (-255..255, 50..3000 ms)
 stop                     stop motors immediately
 sonar | status           show link, distance, lid, and motor state
 imu                      live IMU readout (heading, yaw rate, accel, still/stall)
+imu_zero                 zero yaw + re-learn IMU bias (robot must be still)
 save [path]              persist settings (default config/robot_settings.json)
 quit                     stop motors, close lid, exit
 ```
@@ -272,14 +273,19 @@ duty and logs an `[IMU]` warning. Link loss still stops the motors.
 1. `./build/trashtalk --serial /dev/ttyUSB0 --calibrate`, wait for `link up`.
    Type `imu` repeatedly while moving the robot by hand: turning it left must
    raise `heading` and make `rate` positive; `still=1` when it rests.
-2. **Axes and signs.** `imu_fwd_axis` / `imu_fwd_sign` say which MPU6050 axis
+2. **Zeroing.** Every time the ESP32 link comes up (and after an ESP32 reset)
+   the Pi zeroes yaw and averages `imu_zero_ms` (1 s) of gyro/accel readings
+   as the sensor bias, so **keep the robot still while it boots**. If it moves
+   (or a drive command arrives) the zeroing is skipped and logged; run
+   `imu_zero` once it rests. `imu_zero_ms 0` turns this off.
+3. **Axes and signs.** `imu_fwd_axis` / `imu_fwd_sign` say which MPU6050 axis
    points to the robot front; `imu_yaw_axis` the one pointing up. Defaults:
    X forward, Z up. Wrong axes only break bump/stall detection.
-3. **Yaw sign.** If FORWARD makes the robot spin, or the log shows
+4. **Yaw sign.** If FORWARD makes the robot spin, or the log shows
    `WARN DMP yaw and gyro disagree`, run `set yaw_sign 1` (default `-1`).
-4. **Straight line.** Run FORWARD on the floor with `set closed_loop false`
+5. **Straight line.** Run FORWARD on the floor with `set closed_loop false`
    and note which way it pulls, then `set closed_loop true` and compare.
-5. `save` when it behaves.
+6. `save` when it behaves.
 
 ### Tuning
 

@@ -866,6 +866,45 @@ void CFG01() {
           "config load/save round-trip with comments, trailing check, bounds");
 }
 
+void ZERO01() {
+    // Link-up sends RESET_YAW and averages a still, biased IMU into the biases.
+    int master = ::posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0 || ::grantpt(master) != 0 || ::unlockpt(master) != 0) {
+        Check(false, "P5-IMU-ZERO", "cannot create pseudo-terminal");
+        return;
+    }
+    SerialConfig cfg;
+    cfg.device = ::ptsname(master);
+    MotionSettings ms;
+    ms.imu_zero_ms = 60;
+    Esp32Hardware esp(cfg, ms);
+    for (int i = 0; i < 10; ++i) {
+        esp32::TelemetryPayload tlm{};
+        tlm.t_ms = 50u * (i + 1);
+        tlm.dist_cm = 80.0f;
+        tlm.gz = 0.5f;  // gyro bias to learn
+        tlm.flags = esp32::kFlagImuOk;
+        std::uint8_t frame[esp32::kFrameOverhead + sizeof(tlm)];
+        const std::size_t n = esp32::BuildFrame(frame, esp32::kTelemetry, 1, &tlm, sizeof(tlm));
+        const bool wrote = ::write(master, frame, n) == static_cast<ssize_t>(n);
+        (void)wrote;
+        esp.Tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    ::fcntl(master, F_SETFL, ::fcntl(master, F_GETFL, 0) | O_NONBLOCK);
+    std::uint8_t rx[1024];
+    const ssize_t got = ::read(master, rx, sizeof(rx));
+    esp32::FrameParser parser;
+    bool reset_seen = false;
+    for (ssize_t i = 0; i < got; ++i) {
+        if (parser.Feed(rx[i]) && parser.type() == esp32::kCmdResetYaw) reset_seen = true;
+    }
+    const float bias = esp.controller().estimator().gyro_bias(2);
+    Check(reset_seen && std::fabs(bias - 0.5f) < 0.01f, "P5-IMU-ZERO",
+          ("gyro bias " + std::to_string(bias)).c_str());
+    ::close(master);
+}
+
 void LINK01() {
     // The firmware boots at 90 deg. Even if C++ last commanded OPEN, the next
     // telemetry-driven link-up must send the configured CLOSED angle.
@@ -953,6 +992,7 @@ int main() {
     LID_RANGE01();
     PROTO01();
     LINK01();
+    ZERO01();
     SESS01();
     SAY01();
     SAY_LOCK01();

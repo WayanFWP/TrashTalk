@@ -217,6 +217,7 @@ void PrintCalibrateHelp() {
         << "  stop                     stop motors immediately\n"
         << "  sonar | status           show link status, sonar distance, lid state\n"
         << "  imu                      live IMU readout (heading, yaw rate, accel, still/stall)\n"
+        << "  imu_zero                 zero yaw + re-learn IMU bias (robot must be still)\n"
         << "  save [path]              save settings to config JSON\n"
         << "  quit                     stop motors, close lid, and exit"
         << std::endl;
@@ -302,6 +303,9 @@ int RunCalibrationMode(trashtalk::RobotSettings& settings,
                 std::cout << (esp ? esp->controller().Status()
                                   : std::string("[CAL] imu: no --serial (mock hardware)"))
                           << std::endl;
+            } else if (cmd == "imu_zero") {
+                if (esp) esp->ZeroImu();
+                else std::cout << "[CAL] imu_zero: no --serial (mock hardware)" << std::endl;
             } else if (cmd == "set") {
                 std::string key, val, err;
                 in >> key >> val;

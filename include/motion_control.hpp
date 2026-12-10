@@ -100,6 +100,7 @@ public:
     MotionControlConfig& config() { return cfg_; }
     const MotionControlConfig& config() const { return cfg_; }
     VelocityEstimator& estimator() { return est_; }
+    const VelocityEstimator& estimator() const { return est_; }
 
     // Latest motion requested by the FSM. Repeating the current command is a
     // no-op (no controller reset), so a STOP+TURN pair between two steps

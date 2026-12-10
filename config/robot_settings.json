@@ -39,6 +39,7 @@
     "slew_per_s": 900,             // ramp limit, duty/s
     "trim_left": 100,              // percent 50..100: lower the STRONGER motor if open loop pulls to one side
     "trim_right": 100,
+    "imu_zero_ms": 1000,           // at link-up: zero yaw + learn gyro/accel bias while still (0 = off)
     // IMU mounting (bring-up: turn robot LEFT by hand -> heading rises; if the robot spins, flip yaw_sign)
     "imu_fwd_axis": 0,             // MPU6050 axis to the robot front: 0=X 1=Y 2=Z
     "imu_fwd_sign": 1,
