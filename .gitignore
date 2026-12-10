@@ -7,3 +7,6 @@ assets/
 
 # Python cache
 __pycache__/
+
+# Build output (the PC binary is x86-64; the Pi must build its own aarch64 one)
+build/

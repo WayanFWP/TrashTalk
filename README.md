@@ -27,8 +27,18 @@ g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/trashtalk \
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude -o build/fsm_tests \
     tests/fsm_tests.cpp src/robot_controller.cpp src/mock_hardware.cpp \
     src/serial_hardware.cpp src/controller_session.cpp src/shared_memory.cpp \
-    src/robot_config.cpp
+    src/robot_config.cpp src/motion_control.cpp
+g++ -std=c++17 -O2 -Iinclude -o build/motion_control_tests \
+    tests/motion_control_tests.cpp src/motion_control.cpp src/robot_controller.cpp
 ```
+
+`build/motion_control_tests` runs the closed loop against a simulated robot (no
+hardware needed). With CMake: `cmake -S . -B build && cmake --build build -j2`.
+
+**Raspberry Pi** (4 cores, ~1 GB RAM): build on the Pi itself and never copy the
+PC's binary over (`file build/trashtalk` must say `ARM aarch64`; an x86-64 file
+dies with "Exec format error"). Do not use a bare `-j`, it can run the Pi out of
+memory; use `-j2` or the g++ lines above. `build/` is not tracked in git.
 
 ## Run
 
