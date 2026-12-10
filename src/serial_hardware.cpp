@@ -61,6 +61,10 @@ bool IsSupportedSerialBaud(int baud) {
 Esp32Hardware::Esp32Hardware(SerialConfig cfg, MotionSettings motion)
     : cfg_(std::move(cfg)), motion_cfg_(std::move(motion)) {
     SyncController();
+    if (!cfg_.sonar_to_fsm) {
+        Log("[SERIAL] WARN sonar_to_fsm=false: BENCH MODE, the FSM gets no sonar/obstacle "
+            "events (no patrol, no obstacle avoidance)");
+    }
     if (!OpenPort()) {
         Log("[SERIAL] cannot open " + cfg_.device + ": " + std::strerror(errno) +
             " (retrying every " + std::to_string(cfg_.reopen_interval.count()) +
@@ -247,6 +251,15 @@ void Esp32Hardware::StepController(const esp32::TelemetryPayload& t,
     ctl_.Step(s, &ev);
     SendMotor();
 
+    if (ctl_.TakeTurnDone()) {
+        Log("[IMU] TURN done (" + std::to_string(ctl_.turned_deg()) + " deg)");
+        if (sink_) {
+            Event e;
+            e.type = EventType::kTurnDone;
+            sink_(e);
+        }
+    }
+
     if (ev != SafetyEvent::kNone) {
         Log(std::string("[IMU] ") + SafetyEventName(ev) + " while " + MotionName(motion_) +
             " -> motors cut");
@@ -289,7 +302,8 @@ void Esp32Hardware::ZeroImu() {
 void Esp32Hardware::FeedZeroing(const esp32::TelemetryPayload& t,
                                 std::chrono::steady_clock::time_point now) {
     const MotionControlConfig& c = motion_cfg_.ctl;
-    const float g[3] = {t.gx, t.gy, t.gz};
+    const float gs = c.gyro_scale;
+    const float g[3] = {t.gx * gs, t.gy * gs, t.gz * gs};
     const float a[3] = {t.lax, t.lay, t.laz};
     const bool moved = motion_ != MotionCommand::kStop || cal_motor_override_ ||
                        !(t.flags & esp32::kFlagImuOk) ||
@@ -325,6 +339,7 @@ void Esp32Hardware::SetLinkDown(const char* why) {
 }
 
 void Esp32Hardware::PublishDistance(int cm) {
+    if (!cfg_.sonar_to_fsm && cm >= 0) return;  // bench mode: only link loss (-1) passes
     if (published_any_ && cm == last_published_cm_) return;
     published_any_ = true;
     last_published_cm_ = cm;

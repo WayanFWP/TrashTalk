@@ -28,6 +28,14 @@ struct ControllerConfig {
     std::chrono::milliseconds avoid_pause{100};     // STOP before a turn
     std::chrono::milliseconds turn_duration{700};   // one 90-degree attempt (600-800)
     int max_turn_attempts{3};                       // then wait for a clear reading
+    // Real robot (HardwareIface::TurnReportsDone): the turn ends at a yaw angle,
+    // turn_duration is only the mock timing; this is the give-up time instead.
+    std::chrono::milliseconds avoid_turn_timeout{5000};
+    // After a turn: stop this long so the sonar gives a fresh reading (0 = check at once).
+    std::chrono::milliseconds avoid_settle{0};
+    // Still blocked after a turn: back up this long, then turn again (0 = never;
+    // there is NO rear sensor, keep it short).
+    std::chrono::milliseconds avoid_back{0};
     std::chrono::milliseconds lid_toggle{300};      // speaking toggle (250-400 ms)
     bool allow_motion_during_manual_speech{false};  // Phase 4 §8 demo default: STOP
     MouthConfig mouth{};                            // speaking lid animation
@@ -63,7 +71,7 @@ public:
     bool manual_speech_active() const;
 
 private:
-    enum class AvoidPhase : std::uint8_t { kIdle, kPause, kTurn };
+    enum class AvoidPhase : std::uint8_t { kIdle, kPause, kTurn, kSettle, kBack };
 
     void TransitionTo(RobotState next);
     void HandleEvent(const Event& e);
@@ -71,6 +79,7 @@ private:
     void StartAvoidance(TimePoint now);
     void CancelAvoidance();
     void UpdateAvoidance(TimePoint now);
+    void FinishTurn(TimePoint now);
     bool DistanceClear() const;         // valid reading above resume hysteresis
     bool ForwardAllowed() const;        // TELEOP forward gating incl. invalid sensor
 

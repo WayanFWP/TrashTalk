@@ -104,6 +104,13 @@ std::vector<MotionField> MotionFields(MotionSettings& m) {
         {"imu_yaw_axis", &c.yaw_axis, nullptr, nullptr, 0, 2},
         {"gyro_sign", nullptr, &c.gyro_sign, nullptr, -1, 1},
         {"yaw_sign", nullptr, &c.yaw_sign, nullptr, -1, 1},
+        {"rate_from_yaw", nullptr, nullptr, &c.rate_from_yaw, 0, 0},
+        {"gyro_scale", nullptr, &c.gyro_scale, nullptr, 0.01, 1000},
+        {"avoid_turn_deg", nullptr, &c.avoid_turn_deg, nullptr, 10, 360},
+        {"turn_slow_gain", nullptr, &c.turn_slow_gain, nullptr, 0.1, 20},
+        {"turn_min_rate_dps", nullptr, &c.turn_min_rate_dps, nullptr, 1, 200},
+        {"turn_done_tol_deg", nullptr, &c.turn_done_tol_deg, nullptr, 0, 45},
+        {"turn_stop_lead_s", nullptr, &c.turn_stop_lead_s, nullptr, 0, 1},
         {"heading_kp", nullptr, &c.heading_kp, nullptr, 0, 100},
         {"heading_ki", nullptr, &c.heading_ki, nullptr, 0, 100},
         {"heading_kd", nullptr, &c.heading_kd, nullptr, 0, 100},
@@ -236,6 +243,15 @@ bool ApplySetting(RobotSettings& s, const std::string& section,
     } else if (match("controller", "lid_toggle_ms")) {
         if (!require_int()) return false;
         s.controller.lid_toggle = std::chrono::milliseconds(iv);
+    } else if (match("controller", "avoid_settle_ms")) {
+        if (!require_int()) return false;
+        s.controller.avoid_settle = std::chrono::milliseconds(iv);
+    } else if (match("controller", "avoid_back_ms")) {
+        if (!require_int()) return false;
+        s.controller.avoid_back = std::chrono::milliseconds(iv);
+    } else if (match("controller", "avoid_turn_timeout_ms")) {
+        if (!require_int()) return false;
+        s.controller.avoid_turn_timeout = std::chrono::milliseconds(iv);
     } else if (match("controller", "allow_motion_during_manual_speech")) {
         if (!require_bool()) return false;
         s.controller.allow_motion_during_manual_speech = bv;
@@ -278,6 +294,9 @@ bool ApplySetting(RobotSettings& s, const std::string& section,
     } else if (match("serial", "reopen_interval_ms")) {
         if (!require_int()) return false;
         s.serial.reopen_interval = std::chrono::milliseconds(iv);
+    } else if (match("serial", "sonar_to_fsm")) {
+        if (!require_bool()) return false;
+        s.serial.sonar_to_fsm = bv;
     } else if (match("bridge", "vision_stale_ms")) {
         if (!require_int()) return false;
         s.bridge.vision_stale = std::chrono::milliseconds(iv);
@@ -443,7 +462,11 @@ bool ValidateRobotSettings(const RobotSettings& s, std::string& err) {
         s.controller.max_turn_attempts < 1 ||
         s.controller.cooldown.count() < 0 ||
         s.controller.tts_timeout.count() < 1 ||
-        s.controller.lid_toggle.count() < 50) {
+        s.controller.lid_toggle.count() < 50 ||
+        s.controller.avoid_settle.count() < 0 || s.controller.avoid_settle.count() > 5000 ||
+        s.controller.avoid_back.count() < 0 || s.controller.avoid_back.count() > 5000 ||
+        s.controller.avoid_turn_timeout.count() < 500 ||
+        s.controller.avoid_turn_timeout.count() > 20000) {
         err = "controller timing/attempt values out of range";
         return false;
     }
@@ -546,6 +569,9 @@ bool SaveRobotSettings(const std::string& path, const RobotSettings& s,
             << "    \"cooldown_s\": " << s.controller.cooldown.count() << ",\n"
             << "    \"tts_timeout_s\": " << s.controller.tts_timeout.count() << ",\n"
             << "    \"lid_toggle_ms\": " << s.controller.lid_toggle.count() << ",\n"
+            << "    \"avoid_settle_ms\": " << s.controller.avoid_settle.count() << ",\n"
+            << "    \"avoid_back_ms\": " << s.controller.avoid_back.count() << ",\n"
+            << "    \"avoid_turn_timeout_ms\": " << s.controller.avoid_turn_timeout.count() << ",\n"
             << "    \"allow_motion_during_manual_speech\": "
             << (s.controller.allow_motion_during_manual_speech ? "true" : "false") << "\n"
             << "  },\n"
@@ -561,7 +587,8 @@ bool SaveRobotSettings(const std::string& path, const RobotSettings& s,
             << "    \"lid_safe_max_deg\": " << s.serial.lid_safe_max_deg << ",\n"
             << "    \"keepalive_ms\": " << s.serial.keepalive.count() << ",\n"
             << "    \"link_timeout_ms\": " << s.serial.link_timeout.count() << ",\n"
-            << "    \"reopen_interval_ms\": " << s.serial.reopen_interval.count() << "\n"
+            << "    \"reopen_interval_ms\": " << s.serial.reopen_interval.count() << ",\n"
+            << "    \"sonar_to_fsm\": " << (s.serial.sonar_to_fsm ? "true" : "false") << "\n"
             << "  },\n"
             << "  \"bridge\": {\n"
             << "    \"vision_stale_ms\": " << s.bridge.vision_stale.count() << ",\n"
@@ -621,6 +648,9 @@ std::string FormatRobotSettings(const RobotSettings& s) {
         << " cooldown_s=" << s.controller.cooldown.count()
         << " tts_timeout_s=" << s.controller.tts_timeout.count()
         << " lid_toggle_ms=" << s.controller.lid_toggle.count()
+        << " avoid_settle_ms=" << s.controller.avoid_settle.count()
+        << " avoid_back_ms=" << s.controller.avoid_back.count()
+        << " avoid_turn_timeout_ms=" << s.controller.avoid_turn_timeout.count()
         << " allow_motion_during_manual_speech="
         << (s.controller.allow_motion_during_manual_speech ? "true" : "false")
         << "\n[CAL] serial:"
@@ -636,6 +666,7 @@ std::string FormatRobotSettings(const RobotSettings& s) {
         << " keepalive_ms=" << s.serial.keepalive.count()
         << " link_timeout_ms=" << s.serial.link_timeout.count()
         << " reopen_interval_ms=" << s.serial.reopen_interval.count()
+        << " sonar_to_fsm=" << (s.serial.sonar_to_fsm ? "true" : "false")
         << "\n[CAL] bridge:"
         << " vision_stale_ms=" << s.bridge.vision_stale.count()
         << " default_speech_timeout_ms=" << s.bridge.default_speech_timeout.count()

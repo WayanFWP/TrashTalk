@@ -539,8 +539,9 @@ int main(int argc, char** argv) {
         trashtalk::ClipManifest clips =
             trashtalk::LoadClipManifest("config/clips.csv", err);
         if (clips.empty()) {
-            std::cout << "[IPC] WARN: clip manifest unusable (" << err
-                      << "); mocking will rely on the default timeout" << std::endl;
+            std::cout << "[IPC] ERROR: clip manifest unusable (" << err
+                      << ") -> NO AUDIO and no mouth animation; the lid will only open"
+                      << std::endl;
         } else {
             std::vector<std::uint32_t> ids;
             for (const auto& [id, info] : clips) {

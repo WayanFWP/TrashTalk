@@ -42,6 +42,7 @@ struct Plant {
     bool wall = false, soft = false;
     double wall_x = 1e9;
     int duty_l = 0, duty_r = 0;   // what the ESP32 applies (CMD_MOTOR)
+    double gyro_gain = 1.0;       // 1/30 reproduces the robot's too-small gz
     double acc_lpf = 0;           // DMP accel is filtered on the chip
     std::mt19937 rng{42};
     std::normal_distribution<double> nd{0.0, 1.0};
@@ -88,7 +89,7 @@ struct Plant {
         s.yaw_deg = static_cast<float>(yaw);
         s.gyro_dps[0] = static_cast<float>(0.05 * nd(rng) + 2 * vib * nd(rng));
         s.gyro_dps[1] = static_cast<float>(0.05 * nd(rng) + 2 * vib * nd(rng));
-        s.gyro_dps[2] = static_cast<float>(w * 180 / M_PI + 0.1 + 0.08 * nd(rng));
+        s.gyro_dps[2] = static_cast<float>(gyro_gain * (w * 180 / M_PI) + 0.1 + 0.08 * nd(rng));
         s.lin_acc[0] = static_cast<float>(acc_lpf + 0.015 * nd(rng) + vib * nd(rng));
         s.lin_acc[1] = static_cast<float>(0.015 * nd(rng) + 0.6 * vib * nd(rng));
         s.lin_acc[2] = static_cast<float>(0.015 * nd(rng) + 0.8 * vib * nd(rng));
@@ -151,7 +152,7 @@ void PivotRate(double load, const char* name) {
     Rig rig;
     rig.p.load = load;
     rig.Run(1.0);
-    rig.ctl.SetMotion(MotionCommand::kTurn);
+    rig.ctl.SetMotion(MotionCommand::kRight);
     rig.Run(1.5);
     const double th0 = rig.p.th;
     rig.Run(1.0);
@@ -159,14 +160,63 @@ void PivotRate(double load, const char* name) {
     Check(std::fabs(rate + 90.0) < 10.0, name, Fmt("TURN rate %.1f deg/s (target -90)", rate));
 }
 
+// Measured on the robot (2026-12-04): telemetry gz ~30x too small. With the
+// default rate_source "yaw" the turn must still hold 90 deg/s (with "gyro" it
+// would saturate at full PWM).
+void BadGyroScale() {
+    Rig rig;
+    rig.p.gyro_gain = 1.0 / 30.0;
+    rig.Run(1.0);
+    rig.ctl.SetMotion(MotionCommand::kRight);
+    rig.Run(1.5);
+    const double th0 = rig.p.th;
+    rig.Run(1.0);
+    const double rate = (rig.p.th - th0) * 180 / M_PI;
+    Check(std::fabs(rate + 90.0) < 10.0, "turn_rate_gz_30x_small",
+          Fmt("TURN rate %.1f deg/s with gz/30 (target -90)", rate));
+}
+
+// Avoidance TURN: clockwise by avoid_turn_deg (135), then outputs to 0 and
+// turn_done reported once. Also with the robot's too-small gz.
+void AngleTurn(double gyro_gain, const char* name) {
+    Rig rig;
+    rig.p.gyro_gain = gyro_gain;
+    rig.Run(1.0);
+    const double th0 = rig.p.th;
+    rig.ctl.SetMotion(MotionCommand::kTurn);
+    bool done = false;
+    double t_done = -1;
+    for (int i = 0; i < 100 && !done; ++i) {  // max 5 s
+        rig.Run(0.05);
+        if (rig.ctl.TakeTurnDone()) { done = true; t_done = i * 0.05; }
+    }
+    rig.Run(1.0);  // coast to rest
+    const double turned = (rig.p.th - th0) * 180 / M_PI;
+    const MotorOutput o = rig.ctl.last_output();
+    Check(done && std::fabs(turned + 135.0) < 8.0 && o.stop() && !rig.ctl.TakeTurnDone(), name,
+          Fmt("turned %.1f deg (target -135) in %.2f s, outputs %g", turned, t_done, o.left));
+}
+
+void TimedTurnWithoutImu() {
+    Rig rig;
+    rig.ctl.SetMotion(MotionCommand::kTurn);
+    bool done = false;
+    for (int i = 0; i < 100 && !done; ++i) {
+        rig.Run(0.05, /*imu_ok=*/false);
+        done = rig.ctl.TakeTurnDone();
+    }
+    Check(done && rig.t < 2.0, "turn_timed_without_imu",
+          Fmt("done after %.2f s (135/90 = 1.5 s expected)", rig.t));
+}
+
 void StopTurnSameTick() {
     Rig rig;
     rig.Run(0.5);
-    rig.ctl.SetMotion(MotionCommand::kTurn);
+    rig.ctl.SetMotion(MotionCommand::kRight);
     rig.Run(1.0);
     const float pivot_before = rig.ctl.pivot_cmd();
-    rig.ctl.SetMotion(MotionCommand::kTurn);  // repeated: must not reset the PI
-    Check(rig.ctl.motion() == MotionCommand::kTurn && rig.ctl.pivot_cmd() == pivot_before,
+    rig.ctl.SetMotion(MotionCommand::kRight);  // repeated: must not reset the PI
+    Check(rig.ctl.motion() == MotionCommand::kRight && rig.ctl.pivot_cmd() == pivot_before,
           "repeat_command_no_reset", "repeated TURN keeps the controller state");
 }
 
@@ -239,6 +289,10 @@ int main() {
     ForwardStraight();
     PivotRate(1.0, "turn_rate");
     PivotRate(0.7, "turn_rate_heavy_bin");
+    BadGyroScale();
+    AngleTurn(1.0, "turn_135_deg");
+    AngleTurn(1.0 / 30.0, "turn_135_deg_gz_30x_small");
+    TimedTurnWithoutImu();
     StopTurnSameTick();
     HardWall();
     SoftWall();

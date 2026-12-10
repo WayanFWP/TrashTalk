@@ -43,6 +43,11 @@ struct SerialConfig {
     std::chrono::milliseconds keepalive{100};
     std::chrono::milliseconds link_timeout{300};
     std::chrono::milliseconds reopen_interval{1000};
+
+    // Bench testing only (wheels lifted, sonar sees the stand): false = sonar
+    // readings and bump/stall obstacles are NOT passed to the FSM, so there is
+    // no patrol and no obstacle turn. Link loss is still reported.
+    bool sonar_to_fsm{true};
 };
 
 // IMU closed-loop settings (heading hold, turn-rate PI, stall/bump). Base
@@ -71,6 +76,7 @@ public:
     void SetMotion(MotionCommand m) override;
     void SetLid(LidMode l) override;
     void SetLidPercent(int pct) override;
+    bool TurnReportsDone() const override { return true; }
     MotionCommand last_motion() const override { return motion_; }
     LidMode last_lid() const override { return lid_; }
 

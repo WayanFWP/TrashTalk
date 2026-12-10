@@ -21,6 +21,9 @@ public:
     virtual void SetLid(LidMode l) = 0;
     // Lid opening 0..100 % of the calibrated closed..open travel (mouth mimic).
     virtual void SetLidPercent(int pct) { SetLid(pct >= 50 ? LidMode::kOpen : LidMode::kClosed); }
+    // True when a TURN ends by itself and posts kTurnDone (real robot: yaw angle);
+    // false = the FSM ends the turn after turn_duration.
+    virtual bool TurnReportsDone() const { return false; }
     virtual MotionCommand last_motion() const = 0;
     virtual LidMode last_lid() const = 0;
     // Optional per-loop hook for real hardware: keepalive frames, serial

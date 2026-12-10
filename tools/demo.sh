@@ -15,7 +15,7 @@
 #   --clip <path>        use a recorded clip for vision instead of the camera
 #   --camera <index>     override the camera index
 #   --port <port>        web remote port (default 8080)
-#   --serial <device>    ESP32 serial device (default /dev/ttyUSB0)
+#   --serial <device>    ESP32 serial device (default: serial.device in the config)
 #   --config <path>      robot settings JSON (default config/robot_settings.json)
 #   --check              print the resolved commands and exit
 #   -h, --help           show this help
@@ -31,7 +31,7 @@ cd "$ROOT"
 BIN=${TRASHTALK_BIN:-$ROOT/build/trashtalk}
 PY=${TRASHTALK_PY:-$ROOT/.env/bin/python}
 PORT=${PORT:-8080}
-SERIAL=${SERIAL:-/dev/ttyUSB0}
+SERIAL=${SERIAL:-}   # empty = use serial.device from the config file
 CONFIG=${CONFIG:-config/robot_settings.json}
 WEB=1
 VISION=1
@@ -76,6 +76,13 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ -z "$SERIAL" ]; then
+  # --serial on the command line overrides the config, so read the calibrated device from it.
+  SERIAL=$(sed 's,//.*,,; s,#.*,,' "$CONFIG" 2>/dev/null |
+           sed -n 's/.*"device"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  SERIAL=${SERIAL:-/dev/ttyUSB0}
+fi
 
 if [ ! -x "$BIN" ]; then
   echo "[DEMO] missing executable: $BIN" >&2

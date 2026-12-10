@@ -1,5 +1,6 @@
 #include "motion_control.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -58,6 +59,8 @@ void MotionController::SetMotion(MotionCommand m) {
 void MotionController::Start(MotionCommand m) {
     heading_i_ = rate_i_ = 0.0f;
     heading_corr_ = pivot_cmd_ = 0.0f;
+    angle_turn_ = (m == MotionCommand::kTurn);
+    turned_ = turn_elapsed_ = 0.0f;
     base_l_ = base_r_ = 0.0f;
     base_speed_ = 0.0f;
     kind_ = Kind::kNone;
@@ -104,8 +107,8 @@ void MotionController::CheckSigns(float dt, float prev_heading) {
     // would be positive feedback (the robot spins). Fall back to open loop.
     if (!have_heading_ || dt <= 0.0f) return;
     const float dyaw = WrapDeg(heading_ - prev_heading) / dt;
-    if (std::fabs(rate_) > 30.0f && std::fabs(dyaw) > 30.0f) {
-        if ((rate_ > 0) != (dyaw > 0)) ++sign_bad_;
+    if (std::fabs(gyro_rate_) > 30.0f && std::fabs(dyaw) > 30.0f) {
+        if ((gyro_rate_ > 0) != (dyaw > 0)) ++sign_bad_;
         else sign_bad_ = 0;
         if (sign_bad_ >= 6) sign_fault_ = true;
     }
@@ -127,8 +130,26 @@ void MotionController::HeadingHold(float dt, float* want_l, float* want_r) {
     *want_r = ClampF(base_speed_ + heading_corr_, -255.0f, 255.0f);
 }
 
-void MotionController::TurnRate(float dt, float* want_l, float* want_r) {
-    const float err = cfg_.turn_rate_dps - pivot_dir_ * rate_;  // + = too slow
+bool MotionController::AngleTurnStep(float dt, float* want_l, float* want_r) {
+    turn_elapsed_ += dt;
+    if (!closed_loop_active()) {  // timed fallback, open-loop PWM
+        if (turn_elapsed_ >= cfg_.avoid_turn_deg / std::max(cfg_.turn_rate_dps, 1.0f))
+            return false;
+        *want_l = base_l_;
+        *want_r = base_r_;
+        return true;
+    }
+    const float remaining = cfg_.avoid_turn_deg - turned_;
+    if (remaining <= cfg_.turn_done_tol_deg + std::fabs(rate_) * cfg_.turn_stop_lead_s)
+        return false;
+    const float target = std::min(cfg_.turn_rate_dps,
+                                  std::max(cfg_.turn_min_rate_dps, cfg_.turn_slow_gain * remaining));
+    TurnRate(dt, target, want_l, want_r);
+    return true;
+}
+
+void MotionController::TurnRate(float dt, float target_dps, float* want_l, float* want_r) {
+    const float err = target_dps - pivot_dir_ * rate_;  // + = too slow
     float u = pivot_ff_ + cfg_.rate_kp * err + rate_i_;
     if ((u < 255.0f && u > 0.0f) || (u >= 255.0f && err < 0) || (u <= 0.0f && err > 0)) {
         rate_i_ = ClampF(rate_i_ + cfg_.rate_ki * err * dt, -cfg_.rate_i_max, cfg_.rate_i_max);
@@ -168,11 +189,19 @@ MotorOutput MotionController::Step(const ImuSample& s, SafetyEvent* event) {
     imu_ok_ = s.imu_ok;
     if (imu_ok_) {
         // The estimator gets the duty that was applied during the last dt.
-        est_.Update(s.dt, s.lin_acc, s.gyro_dps, static_cast<float>(last_.left),
+        float gyro[3];
+        for (int i = 0; i < 3; ++i) gyro[i] = s.gyro_dps[i] * cfg_.gyro_scale;
+        gz_raw_ = s.gyro_dps[cfg_.yaw_axis];
+        est_.Update(s.dt, s.lin_acc, gyro, static_cast<float>(last_.left),
                     static_cast<float>(last_.right));
         const float prev = heading_;
         heading_ = cfg_.yaw_sign * s.yaw_deg;
-        rate_ = cfg_.gyro_sign * s.gyro_dps[cfg_.yaw_axis] - est_.gyro_yaw_bias();
+        if (have_heading_ && angle_turn_ && kind_ == Kind::kPivot)
+            turned_ += pivot_dir_ * WrapDeg(heading_ - prev);
+        gyro_rate_ = cfg_.gyro_sign * gyro[cfg_.yaw_axis] - est_.gyro_yaw_bias();
+        if (have_heading_ && s.dt > 0.0f && s.dt <= 0.2f)
+            yaw_rate_ = WrapDeg(heading_ - prev) / s.dt;
+        rate_ = cfg_.rate_from_yaw ? yaw_rate_ : gyro_rate_;
         CheckSigns(s.dt, prev);
         if (!have_heading_) {
             have_heading_ = true;
@@ -184,8 +213,14 @@ MotorOutput MotionController::Step(const ImuSample& s, SafetyEvent* event) {
     if (kind_ != Kind::kNone) {
         if (closed_loop_active() && kind_ == Kind::kDrive) {
             HeadingHold(dt, &want_l, &want_r);
+        } else if (kind_ == Kind::kPivot && angle_turn_) {
+            if (!AngleTurnStep(dt, &want_l, &want_r)) {
+                kind_ = Kind::kNone;  // cmd_ stays TURN until the FSM sends STOP
+                turn_done_ = true;
+                want_l = want_r = 0.0f;
+            }
         } else if (closed_loop_active() && kind_ == Kind::kPivot) {
-            TurnRate(dt, &want_l, &want_r);
+            TurnRate(dt, cfg_.turn_rate_dps, &want_l, &want_r);
         } else {
             want_l = base_l_;
             want_r = base_r_;
@@ -217,15 +252,16 @@ MotorOutput MotionController::Step(const ImuSample& s, SafetyEvent* event) {
 }
 
 std::string MotionController::Status() const {
-    char s[400];
+    char s[480];
     std::snprintf(
         s, sizeof(s),
         "[CTRL] motion=%s cl=%d imu=%d sign_fault=%d out=%d/%d heading=%.1f tgt=%.1f "
-        "rate=%.1f corr=%.1f pivot=%.1f v=%.2f still=%d stall=%d acc_dev=%.3f "
+        "rate=%.1f(%s) corr=%.1f pivot=%.1f v=%.2f still=%d stall=%d acc_dev=%.3f "
         "Kh=%.2f/%.2f/%.2f Kr=%.2f/%.2f turn_dps=%.0f speed=%d/%d/%d trim=%d/%d "
         "min_duty=%d stall_det=%d stall_dev=%.3f bump=%.1f",
         MotionName(cmd_), closed_loop_active() ? 1 : 0, imu_ok_ ? 1 : 0, sign_fault_ ? 1 : 0,
-        last_.left, last_.right, heading_, target_heading_, rate_, heading_corr_, pivot_cmd_,
+        last_.left, last_.right, heading_, target_heading_, rate_,
+        cfg_.rate_from_yaw ? "yaw" : "gyro", heading_corr_, pivot_cmd_,
         est_.speed(), est_.stationary() ? 1 : 0, est_.stalled() ? 1 : 0, est_.acc_dev(),
         cfg_.heading_kp, cfg_.heading_ki, cfg_.heading_kd, cfg_.rate_kp, cfg_.rate_ki,
         cfg_.turn_rate_dps, cfg_.speed_drive, cfg_.speed_turn, cfg_.speed_patrol, cfg_.trim_l,
@@ -235,14 +271,16 @@ std::string MotionController::Status() const {
 }
 
 std::string MotionController::CsvHeader() {
-    return "motion,pwm_l,pwm_r,heading,target,rate,corr,pivot,ax_fwd,acc_dev,v,v_model,still,stall";
+    return "motion,pwm_l,pwm_r,heading,target,rate,yaw_rate,gyro_rate,gz_raw,corr,pivot,ax_fwd,"
+           "acc_dev,v,v_model,still,stall";
 }
 
 std::string MotionController::CsvRow() const {
-    char s[200];
-    std::snprintf(s, sizeof(s), "%s,%d,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.3f,%.4f,%.3f,%.3f,%d,%d",
+    char s[260];
+    std::snprintf(s, sizeof(s),
+                  "%s,%d,%d,%.2f,%.2f,%.2f,%.2f,%.3f,%.4f,%.1f,%.1f,%.3f,%.4f,%.3f,%.3f,%d,%d",
                   MotionName(cmd_), last_.left, last_.right, heading_, target_heading_, rate_,
-                  heading_corr_, pivot_cmd_, est_.accel_fwd(), est_.acc_dev(), est_.speed(),
+                  yaw_rate_, gyro_rate_, gz_raw_, heading_corr_, pivot_cmd_, est_.accel_fwd(), est_.acc_dev(), est_.speed(),
                   est_.model_speed(), est_.stationary() ? 1 : 0, est_.stalled() ? 1 : 0);
     return s;
 }

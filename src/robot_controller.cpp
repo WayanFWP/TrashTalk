@@ -122,28 +122,50 @@ void RobotController::UpdateAvoidance(TimePoint now) {
         CancelAvoidance();
         return;
     }
+    const auto after = [&](std::chrono::milliseconds d) {
+        return now + std::chrono::duration_cast<TimePoint::duration>(d);
+    };
     if (avoid_phase_ == AvoidPhase::kPause && now >= avoid_deadline_) {
         hw_.SetMotion(MotionCommand::kTurn);
         ++turn_attempts_;
         avoid_phase_ = AvoidPhase::kTurn;
-        avoid_deadline_ = now + std::chrono::duration_cast<TimePoint::duration>(
-                                    cfg_.turn_duration);
+        const auto limit = hw_.TurnReportsDone() ? cfg_.avoid_turn_timeout : cfg_.turn_duration;
+        avoid_deadline_ = after(limit);
         Log("[EVENT] avoidance turn attempt=" + std::to_string(turn_attempts_) +
-            " (" + std::to_string(cfg_.turn_duration.count()) + " ms)");
+            " (" + std::to_string(limit.count()) + " ms)");
     } else if (avoid_phase_ == AvoidPhase::kTurn && now >= avoid_deadline_) {
+        FinishTurn(now);  // timed turn, or the hardware never reported done
+    } else if (avoid_phase_ == AvoidPhase::kBack && now >= avoid_deadline_) {
         hw_.SetMotion(MotionCommand::kStop);
+        avoid_phase_ = AvoidPhase::kPause;
+        avoid_deadline_ = after(cfg_.avoid_settle);
+    }
+    if (avoid_phase_ == AvoidPhase::kSettle && now >= avoid_deadline_) {
+        // Fresh reading after the turn. Clear (above the resume distance) ->
+        // Update() resumes patrol; blocked -> back up and/or turn again.
         avoid_phase_ = AvoidPhase::kIdle;
-        Log("[EVENT] avoidance turn attempt=" + std::to_string(turn_attempts_) +
-            " complete");
-        // Still blocked and attempts remain: measure again after the pause.
-        if (last_distance_cm_ >= 0 &&
-            last_distance_cm_ <= cfg_.obstacle_threshold_cm &&
-            turn_attempts_ < cfg_.max_turn_attempts) {
-            avoid_phase_ = AvoidPhase::kPause;
-            avoid_deadline_ = now + std::chrono::duration_cast<TimePoint::duration>(
-                                        cfg_.avoid_pause);
+        const bool blocked = last_distance_cm_ >= 0 && last_distance_cm_ <= cfg_.resume_clear_cm;
+        if (blocked && turn_attempts_ < cfg_.max_turn_attempts) {
+            if (cfg_.avoid_back.count() > 0) {
+                Log("[EVENT] still blocked (" + std::to_string(last_distance_cm_) +
+                    "cm) -> back up, then turn again");
+                hw_.SetMotion(MotionCommand::kBack);
+                avoid_phase_ = AvoidPhase::kBack;
+                avoid_deadline_ = after(cfg_.avoid_back);
+            } else {
+                avoid_phase_ = AvoidPhase::kPause;
+                avoid_deadline_ = after(cfg_.avoid_pause);
+            }
         }
     }
+}
+
+// Turn over (angle reached or timed out): STOP, then judge the distance.
+void RobotController::FinishTurn(TimePoint now) {
+    hw_.SetMotion(MotionCommand::kStop);
+    Log("[EVENT] avoidance turn attempt=" + std::to_string(turn_attempts_) + " complete");
+    avoid_phase_ = AvoidPhase::kSettle;
+    avoid_deadline_ = now + std::chrono::duration_cast<TimePoint::duration>(cfg_.avoid_settle);
 }
 
 void RobotController::TransitionTo(RobotState next) {
@@ -273,6 +295,11 @@ void RobotController::HandleEvent(const Event& e) {
             }
             break;
         }
+        case EventType::kTurnDone:
+            if (state_ == RobotState::kIdle && avoid_phase_ == AvoidPhase::kTurn) {
+                FinishTurn(now_());
+            }
+            break;
         case EventType::kObjectPresent: {
             Log("[EVENT] object_present=1");
             if (state_ != RobotState::kIdle) return;

@@ -15,6 +15,7 @@ enum class EventType : std::uint8_t {
     kTtsDone,
     kTtsError,
     kAudioPlaying,      // audio worker confirmed playback started
+    kTurnDone,          // hardware finished the avoidance TURN (yaw angle reached)
 };
 
 enum class MotionCommand : std::uint8_t {
@@ -24,7 +25,7 @@ enum class MotionCommand : std::uint8_t {
     kBack,
     kLeft,
     kRight,
-    kTurn,  // short simulated avoidance turn
+    kTurn,  // avoidance turn: timed on mock, fixed yaw angle on the real robot
 };
 
 const char* MotionName(MotionCommand m);

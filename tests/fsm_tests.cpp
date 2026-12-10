@@ -290,6 +290,52 @@ void T11() {
           "TELEOP forward refused at <=25 cm and allowed at 26 cm");
 }
 
+struct AngleHardware : CountingHardware {
+    int back_writes{0};
+    void SetMotion(MotionCommand m) override {
+        if (m == MotionCommand::kBack) ++back_writes;
+        CountingHardware::SetMotion(m);
+    }
+    bool TurnReportsDone() const override { return true; }
+};
+
+void AVOID02() {
+    // Real-robot flow: the turn ends on kTurnDone (not a timer), then settle,
+    // still blocked -> back up -> turn again, clear -> patrol.
+    AngleHardware hw;
+    FakeClock clock;
+    ControllerConfig cfg;
+    cfg.avoid_settle = c::milliseconds(300);
+    cfg.avoid_back = c::milliseconds(800);
+    RobotController robot(hw, cfg, [&clock] { return clock.t; });
+    auto step = [&](int ms) { clock.advance(c::milliseconds(ms)); Tick(robot); };
+    robot.Post(Distance(40));
+    Tick(robot);
+    robot.Post(Distance(20));
+    Tick(robot);
+    step(150);  // pause over -> TURN
+    const bool turning = hw.motion == MotionCommand::kTurn && hw.turn_writes == 1;
+    step(2000);  // far past turn_duration: must keep turning until kTurnDone
+    const bool no_timer_stop = hw.motion == MotionCommand::kTurn;
+    Event td;
+    td.type = EventType::kTurnDone;
+    robot.Post(td);
+    Tick(robot);
+    const bool stopped = hw.motion == MotionCommand::kStop;
+    step(350);  // settle, reading still 20 -> back up
+    const bool backing = hw.motion == MotionCommand::kBack && hw.back_writes == 1;
+    step(850);  // back-up over -> stop, settle, turn again
+    step(400);
+    const bool second_turn = hw.turn_writes == 2 && hw.motion == MotionCommand::kTurn;
+    robot.Post(Distance(60));
+    robot.Post(td);
+    Tick(robot);
+    step(350);  // settle, clear -> patrol resumes
+    const bool patrol = hw.motion == MotionCommand::kPatrol;
+    Check(turning && no_timer_stop && stopped && backing && second_turn && patrol,
+          "P5-AVOID-ANGLE", "turn ends on kTurnDone, backs up when blocked, patrols when clear");
+}
+
 void T12() {
     CountRig rig;
     rig.robot.Post(Distance(40));
@@ -861,7 +907,11 @@ void CFG02() {
     const bool set_ok = SetRobotSettingByKey(st, "motion.heading_kp", "2.5", err) &&
                         SetRobotSettingByKey(st, "closed_loop", "false", err) &&
                         SetRobotSettingByKey(st, "mouth.open_max_pct", "80", err) &&
-                        SetRobotSettingByKey(st, "mouth.enabled", "false", err);
+                        SetRobotSettingByKey(st, "mouth.enabled", "false", err) &&
+                        SetRobotSettingByKey(st, "rate_from_yaw", "false", err) &&
+                        SetRobotSettingByKey(st, "gyro_scale", "30", err) &&
+                        SetRobotSettingByKey(st, "avoid_back_ms", "500", err) &&
+                        SetRobotSettingByKey(st, "sonar_to_fsm", "false", err);
     RobotSettings before = st;
     const bool bad = !SetRobotSettingByKey(st, "yaw_sign", "0.5", err) &&
                      !SetRobotSettingByKey(st, "imu_fwd_axis", "3", err) &&
@@ -874,9 +924,44 @@ void CFG02() {
     const bool rt = SaveRobotSettings(path, st, err) && LoadRobotSettings(path, back, err) &&
                     back.motion.ctl.heading_kp == 2.5f && !back.motion.ctl.closed_loop &&
                     back.motion.ctl.yaw_sign == -1.0f && back.motion.est.stall_time_s == 0.7f &&
-                    back.mouth.open_max_pct == 80 && !back.mouth.enabled;
+                    back.mouth.open_max_pct == 80 && !back.mouth.enabled &&
+                    !back.motion.ctl.rate_from_yaw && back.motion.ctl.gyro_scale == 30.0f &&
+                    back.controller.avoid_back.count() == 500 && !back.serial.sonar_to_fsm;
     std::remove(path.c_str());
     Check(shipped && set_ok && bad && rt, "P5-MOTION-CFG", err.c_str());
+}
+
+void MANIFEST01() {
+    // Quoted names with commas (what convert_audio.py writes) must load in C++ too,
+    // otherwise no clip is ever requested: no audio and no mouth animation.
+    const std::string path = "/tmp/trashtalk_clips_" + std::to_string(::getpid()) + ".csv";
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "id,file,duration_ms\n"
+            << "# comment line\n"
+            << "6,\"ElevenLabs_17_Putra - Smooth, Clear and Engaging_v4.wav\",2508\n"
+            << "4,\"Ew, Brother, Ew! What's That Meme.wav\",11633\n"
+            << "5,untitled3_13.wav,2508\n"
+            << "7,\"say \"\"hi\"\".wav\",900\n"
+            << "8,a#b.wav,100\n";
+    }
+    std::string err;
+    const ClipManifest m = LoadClipManifest(path, err);
+    const bool ok = m.size() == 5 && err.empty() &&
+                    m.at(6).file == "ElevenLabs_17_Putra - Smooth, Clear and Engaging_v4.wav" &&
+                    m.at(6).duration_ms == 2508 &&
+                    m.at(4).file == "Ew, Brother, Ew! What's That Meme.wav" &&
+                    m.at(4).duration_ms == 11633 && m.at(5).file == "untitled3_13.wav" &&
+                    m.at(7).file == "say \"hi\".wav" && m.at(8).file == "a#b.wav";
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "id,file,duration_ms\n1,only_two_columns.wav\n";
+    }
+    std::string err2;
+    const bool bad_rejected = LoadClipManifest(path, err2).empty() && !err2.empty();
+    std::remove(path.c_str());
+    Check(ok && bad_rejected, "P3-MANIFEST-CSV",
+          (err + " / " + err2).c_str());
 }
 
 void CFG01() {
@@ -1059,6 +1144,7 @@ int main() {
     T10();
     T11();
     T12();
+    AVOID02();
     HYST01();
     LID01();
     LID02();
@@ -1077,6 +1163,7 @@ int main() {
     SAY_LOCK01();
     CFG01();
     CFG02();
+    MANIFEST01();
     std::cout << "\n" << g_failures << " failure(s)\n";
     return g_failures == 0 ? 0 : 1;
 }

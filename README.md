@@ -54,14 +54,16 @@ and audio workers. It starts everything, keeps the robot idle/patrolling until
 a phone connects, and stops every child on exit or Ctrl+C:
 
 ```sh
-./tools/demo.sh                 # web + vision + audio; ESP32 if /dev/ttyUSB0 exists
-SERIAL=/dev/ttyACM0 ./tools/demo.sh
+./tools/demo.sh                 # web + vision + audio; ESP32 on serial.device from the config
+SERIAL=/dev/ttyUSB0 ./tools/demo.sh   # override the config device
 ./tools/demo.sh --mock --mock-audio --clip tests/vision_data/target_floor.mp4
 ./tools/demo.sh --no-web --no-vision --no-audio   # FSM + shm only
 ./tools/demo.sh --check         # print resolved commands without starting
 ```
 
-Defaults: web on port 8080, camera input, preview off (headless-safe), and the
+Everything (device, speeds, lid angles, IMU, avoidance, mouth animation) comes from
+`config/robot_settings.json`; `--serial` on the command line would override the
+config device, so the launcher reads `serial.device` from it. Defaults: web on port 8080, camera input, preview off (headless-safe), and the
 ESP32 bridge only when the serial device exists. `--help` lists `--clip`,
 `--camera`, `--port`, `--serial`, `--config`, and the `--no-*`/`--mock`
 switches. For a USB speaker, set `AUDIO_DEVICE=plughw:1,0 ./tools/demo.sh`.
@@ -339,3 +341,30 @@ Lid jitters or never reaches its angles: raise `syllable_min_ms` (the servo
 needs about 100 ms per 60°). Opens too wide: lower `open_max_pct`. Looks too
 robotic: widen the `open_*_pct` and `syllable_*_ms` ranges. Edit with
 `set <key> <value>` in `--calibrate`, then `save`.
+
+### Yaw rate source and obstacle turns
+
+- `rate_from_yaw` (default true): the turn rate comes from the derivative of the
+  DMP yaw. On this robot the telemetry gyro z read about 30x too small while the
+  DMP yaw was right, so the gyro is not trusted for control. Set it false to use
+  `gz * gyro_scale` once `gyro_scale` is measured (`imu` shows both).
+- **Avoidance (IDLE only, TELEOP just blocks FORWARD):** STOP, then TURN
+  `avoid_turn_deg` (135°) clockwise measured by the yaw (slows down near the end,
+  then reports done), settle `avoid_settle_ms`, read the sonar. Clear (> 35 cm):
+  patrol. Still blocked: back up `avoid_back_ms` (no rear sensor, keep it short)
+  and turn again, up to `max_turn_attempts`, then wait for a clear reading.
+  Without IMU the turn is timed. If done never comes, `avoid_turn_timeout_ms`
+  ends it. `turn_duration_ms` is only the mock/timed fallback.
+- **Bench mode:** `serial.sonar_to_fsm false` (wheels lifted) hides sonar and
+  bump/stall obstacles from the FSM: no patrol, no avoidance. It logs a warning
+  at startup; set it back to true for the floor.
+
+### Troubleshooting: no audio, lid only opens
+
+Look for `[IPC] ERROR: clip manifest unusable` in the startup log. Without a
+readable `config/clips.csv` the FSM never requests a clip, so nothing plays and
+the mouth animation (which runs only while audio is `PLAYING`) never starts.
+Quoted names with commas (as `tools/convert_audio.py` writes them) are
+supported. If the manifest loads but it is still silent, try
+`AUDIO_DEVICE=plughw:0,0 ./tools/demo.sh` (headphone jack) or `plughw:1,0` (HDMI);
+`aplay -l` lists the cards.

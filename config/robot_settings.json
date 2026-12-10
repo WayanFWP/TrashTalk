@@ -10,21 +10,25 @@
     "cooldown_s": 5,
     "tts_timeout_s": 12,
     "lid_toggle_ms": 300,
+    "avoid_settle_ms": 300,         // stop this long after a turn so the sonar gives a fresh reading
+    "avoid_back_ms": 800,           // still blocked after a turn: back up this long (0 = never; NO rear sensor)
+    "avoid_turn_timeout_ms": 5000,  // turn never reported done (stuck) -> check anyway
     "allow_motion_during_manual_speech": false
   },
   "serial": {
     "device": "/dev/ttyUSB0",
     "baud": 115200,
-    "drive_speed": 150,
-    "turn_speed": 110,
-    "patrol_speed": 110,
-    "lid_closed_deg": 20,
+    "drive_speed": 180,
+    "turn_speed": 170,
+    "patrol_speed": 140,
+    "lid_closed_deg": 30,
     "lid_open_deg": 80,
     "lid_safe_min_deg": 0,
     "lid_safe_max_deg": 120,
     "keepalive_ms": 100,
-    "link_timeout_ms": 300,
-    "reopen_interval_ms": 1000
+    "link_timeout_ms": 500,
+    "reopen_interval_ms": 1000,
+    "sonar_to_fsm": true            // false = BENCH MODE (wheels lifted): no sonar/obstacles to the FSM, no avoidance
   },
   "bridge": {
     "vision_stale_ms": 2000,
@@ -35,7 +39,7 @@
   // serial.drive_speed / turn_speed / patrol_speed. Tune live: `--calibrate`, `set <key> <val>`.
   "motion": {
     "closed_loop": true,           // false = plain open-loop duty, IMU ignored
-    "min_duty": 0,                 // duty where the motors start to turn; >0 remaps 1..255 onto min_duty..255
+    "min_duty": 60,                // duty where the motors start to turn; 1..255 is remapped onto min_duty..255 (0 = off)
     "slew_per_s": 900,             // ramp limit, duty/s
     "trim_left": 100,              // percent 50..100: lower the STRONGER motor if open loop pulls to one side
     "trim_right": 100,
@@ -45,7 +49,17 @@
     "imu_fwd_sign": 1,
     "imu_yaw_axis": 2,             // axis pointing up
     "gyro_sign": 1,
-    "yaw_sign": -1,                // DMP yaw is clockwise-positive
+    "yaw_sign": -1,                // DMP yaw is clockwise-positive (verified on the robot 2026-12-04)
+    // yaw rate for the controllers: true = derivative of the DMP yaw, false = gyro z * gyro_scale.
+    // On this robot telemetry gz read ~30x too small while the DMP yaw is right.
+    "rate_from_yaw": true,
+    "gyro_scale": 1.0,
+    // avoidance TURN: pivot clockwise by this yaw angle, then report done
+    "avoid_turn_deg": 135,
+    "turn_slow_gain": 2.0,         // slow down near the end: target rate = gain * remaining deg
+    "turn_min_rate_dps": 20,
+    "turn_done_tol_deg": 3,
+    "turn_stop_lead_s": 0.1,       // stop early by |rate| * lead (the robot coasts)
     // heading hold for FORWARD / BACK / PATROL (duty per degree)
     "heading_kp": 4.0,             // wobbles left-right -> lower kp or raise kd
     "heading_ki": 1.0,             // removes a steady pull to one side

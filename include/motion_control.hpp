@@ -51,6 +51,11 @@ struct MotionControlConfig {
     int yaw_axis = 2;           // axis pointing up
     float gyro_sign = 1.0f;
     float yaw_sign = -1.0f;
+    // Yaw RATE source for the controllers. true = derivative of the DMP yaw
+    // (default: on the real robot the telemetry gz was measured ~30x too
+    // small, while the DMP yaw is correct). false = gyro z * gyro_scale.
+    bool rate_from_yaw = true;
+    float gyro_scale = 1.0f;    // multiplies all telemetry gyro axes
 
     // ---- Heading hold. Units: duty per degree. -----------------------------
     float heading_kp = 4.0f;
@@ -64,6 +69,15 @@ struct MotionControlConfig {
     float rate_kp = 1.0f;
     float rate_ki = 6.0f;
     float rate_i_max = 85.0f;
+
+    // ---- Avoidance TURN: pivot clockwise by this yaw angle, then stop and
+    // report done (TakeTurnDone). Slows down for the last degrees. Without IMU
+    // it is a timed turn of avoid_turn_deg / turn_rate_dps seconds.
+    float avoid_turn_deg = 135.0f;
+    float turn_slow_gain = 2.0f;     // target rate = gain * remaining deg (deg/s per deg)
+    float turn_min_rate_dps = 20.0f; // floor of the slowed-down target rate
+    float turn_done_tol_deg = 3.0f;  // done when this close to the angle...
+    float turn_stop_lead_s = 0.1f;   // ...plus |rate| * lead (the robot coasts after stop)
 
     // ---- Bump / stall. ------------------------------------------------------
     bool stall_detect = true;
@@ -118,6 +132,14 @@ public:
     // Current heading becomes the locked target (after CMD_RESET_YAW).
     void Retarget() { target_heading_ = heading_; }
 
+    // True once per completed avoidance TURN (angle reached). Clears the flag.
+    bool TakeTurnDone() {
+        const bool d = turn_done_;
+        turn_done_ = false;
+        return d;
+    }
+    float turned_deg() const { return turned_; }
+
     bool closed_loop_active() const { return cfg_.closed_loop && imu_ok_ && !sign_fault_; }
     bool sign_fault() const { return sign_fault_; }
     float heading() const { return heading_; }
@@ -138,7 +160,8 @@ private:
 
     void Start(MotionCommand m);
     void HeadingHold(float dt, float* want_l, float* want_r);
-    void TurnRate(float dt, float* want_l, float* want_r);
+    void TurnRate(float dt, float target_dps, float* want_l, float* want_r);
+    bool AngleTurnStep(float dt, float* want_l, float* want_r);  // false = done
     SafetyEvent SafetyChecks(bool settled);
     void CheckSigns(float dt, float prev_heading);
     int Wire(float out, int trim) const;  // request -> duty sent to the ESP32
@@ -155,6 +178,10 @@ private:
     float target_heading_ = 0.0f;
     float heading_i_ = 0.0f, rate_i_ = 0.0f;
     float heading_corr_ = 0.0f, pivot_cmd_ = 0.0f;
+    bool angle_turn_ = false;  // kPivot started by TURN: stop at avoid_turn_deg
+    float turned_ = 0.0f;      // deg rotated in the turn direction so far
+    float turn_elapsed_ = 0.0f;
+    bool turn_done_ = false;
 
     float out_l_ = 0.0f, out_r_ = 0.0f;  // slew-limited request
     MotorOutput last_{};
@@ -162,6 +189,9 @@ private:
     bool imu_ok_ = false;
     bool have_heading_ = false;
     float heading_ = 0.0f;  // deg, + = CCW
+    float gyro_rate_ = 0.0f;  // deg/s from gyro z (scaled, bias removed)
+    float yaw_rate_ = 0.0f;   // deg/s from the DMP yaw derivative
+    float gz_raw_ = 0.0f;     // telemetry gz as received (for scale checks)
     float rate_ = 0.0f;     // deg/s, + = CCW, estimator bias removed
     bool sign_fault_ = false;
     int sign_bad_ = 0;

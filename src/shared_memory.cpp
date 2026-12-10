@@ -177,6 +177,37 @@ void SharedBus::WriteCpp(std::uint32_t cpp_heartbeat, RobotState state,
 // ---------------------------------------------------------------------------
 // Clip manifest
 // ---------------------------------------------------------------------------
+namespace {
+
+// CSV row -> fields; commas inside "double quotes" stay in the field ("" = one quote).
+// convert_audio.py writes names like "Ew, Brother, Ew!.wav" this way.
+std::vector<std::string> SplitCsvLine(const std::string& line) {
+    std::vector<std::string> out(1);
+    bool quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (quoted) {
+            if (ch == '"' && i + 1 < line.size() && line[i + 1] == '"') {
+                out.back().push_back('"');
+                ++i;
+            } else if (ch == '"') {
+                quoted = false;
+            } else {
+                out.back().push_back(ch);
+            }
+        } else if (ch == '"') {
+            quoted = true;
+        } else if (ch == ',') {
+            out.emplace_back();
+        } else {
+            out.back().push_back(ch);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
 ClipManifest LoadClipManifest(const std::string& path, std::string& err) {
     std::ifstream in(path);
     if (!in) {
@@ -188,20 +219,16 @@ ClipManifest LoadClipManifest(const std::string& path, std::string& err) {
     std::size_t lineno = 0;
     while (std::getline(in, line)) {
         ++lineno;
-        const std::string::size_type hash = line.find('#');
-        if (hash != std::string::npos) line = line.substr(0, hash);
         line = Trim(line);
-        if (line.empty()) continue;
-        std::stringstream ss(line);
-        std::string id_s, file_s, dur_s;
-        if (!std::getline(ss, id_s, ',') || !std::getline(ss, file_s, ',') ||
-            !std::getline(ss, dur_s)) {
-            err = path + ":" + std::to_string(lineno) + ": malformed row";
+        if (line.empty() || line[0] == '#') continue;  // '#' inside a file name is fine
+        const std::vector<std::string> cols = SplitCsvLine(line);
+        if (cols.size() != 3) {
+            err = path + ":" + std::to_string(lineno) + ": malformed row (need 3 columns)";
             return {};
         }
-        id_s = Trim(id_s);
-        file_s = Trim(file_s);
-        dur_s = Trim(dur_s);
+        const std::string id_s = Trim(cols[0]);
+        const std::string file_s = Trim(cols[1]);
+        const std::string dur_s = Trim(cols[2]);
         if (id_s == "id" && file_s == "file") continue;  // "id,file,duration_ms" header
         std::uint32_t id = 0;
         int dur = 0;
