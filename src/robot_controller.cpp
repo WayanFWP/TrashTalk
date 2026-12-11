@@ -1,5 +1,6 @@
 #include "robot_controller.hpp"
 
+#include <algorithm>
 #include <iostream>
 
 namespace trashtalk {
@@ -201,7 +202,10 @@ void RobotController::TransitionTo(RobotState next) {
                                               timeout);
             Log("[AUDIO] request=" + std::to_string(speech_request_id_) +
                 " clip requested");
-            hw_.SetLid(LidMode::kOpen);  // CLOSED -> OPEN when mocking starts
+            if (state_ != RobotState::kMocking) {  // next clip keeps the lid where it is
+                hw_.SetLid(LidMode::kOpen);  // CLOSED -> OPEN when mocking starts
+                mouth_cur_ = mouth_target_ = 100;
+            }
             break;
         }
         case RobotState::kCooldown:
@@ -341,6 +345,7 @@ void RobotController::HandleEvent(const Event& e) {
             next_lid_toggle_ = now_() + std::chrono::duration_cast<TimePoint::duration>(
                                             cfg_.lid_toggle);
             mouth_.Start(now_());
+            mouth_t_ = now_();
             Log(cfg_.mouth.enabled ? "[LID] speaking (mouth mimic)"
                                    : "[LID] speaking (toggle OPEN/CLOSED)");
             break;
@@ -398,8 +403,16 @@ void RobotController::Update() {
     }
     // P4-R04/P4-R10: lid toggles only while the worker confirms PLAYING.
     if (state_ == RobotState::kMocking && audio_playing_ && cfg_.mouth.enabled) {
-        const int pct = mouth_.Next(now);
-        if (pct >= 0) hw_.SetLidPercent(pct);
+        const int t = mouth_.Next(now);
+        if (t >= 0) mouth_target_ = t;
+        // Slew toward the target so the servo is not slammed between syllables.
+        const float dt = std::chrono::duration<float>(now - mouth_t_).count();
+        mouth_t_ = now;
+        const float rate = static_cast<float>(cfg_.mouth.max_pct_per_s);
+        float step = static_cast<float>(mouth_target_) - mouth_cur_;
+        if (rate > 0.0f) step = std::max(-rate * dt, std::min(rate * dt, step));
+        mouth_cur_ += step;
+        hw_.SetLidPercent(static_cast<int>(mouth_cur_ + 0.5f));
     } else if (state_ == RobotState::kMocking && audio_playing_ && now >= next_lid_toggle_) {
         hw_.SetLid(hw_.last_lid() == LidMode::kOpen ? LidMode::kClosed
                                                     : LidMode::kOpen);

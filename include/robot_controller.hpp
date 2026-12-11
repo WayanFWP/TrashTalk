@@ -113,6 +113,9 @@ private:
     bool manual_speech_active_{false};      // manual say active in TELEOP
     TimePoint next_lid_toggle_{};
     MouthAnimator mouth_;
+    TimePoint mouth_t_{};                   // last slew step
+    float mouth_cur_{100.0f};               // lid % actually commanded
+    int mouth_target_{100};
 };
 
 }  // namespace trashtalk

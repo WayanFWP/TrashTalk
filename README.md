@@ -346,6 +346,7 @@ angle-controlled: the FSM still times them with `turn_duration_ms`.
 | `syllable_min_ms` / `syllable_max_ms` | 150 / 320 | length of one syllable (open + dip) |
 | `pause_every` | 5 | closed breath after 1..N syllables |
 | `pause_ms` | 250 | length of that breath |
+| `max_pct_per_s` | 250 | lid speed limit, % of travel per second (0 = no limit); lower = smoother, less slamming |
 
 Lid jitters or never reaches its angles: raise `syllable_min_ms` (the servo
 needs about 100 ms per 60°). Opens too wide: lower `open_max_pct`. Looks too

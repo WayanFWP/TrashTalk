@@ -182,6 +182,7 @@ std::vector<MotionField> MouthFields(MouthConfig& m) {
         {"syllable_max_ms", &m.syllable_max_ms, nullptr, nullptr, 50, 2000},
         {"pause_every", &m.pause_every, nullptr, nullptr, 1, 50},
         {"pause_ms", &m.pause_ms, nullptr, nullptr, 0, 2000},
+        {"max_pct_per_s", &m.max_pct_per_s, nullptr, nullptr, 0, 5000},
     };
 }
 

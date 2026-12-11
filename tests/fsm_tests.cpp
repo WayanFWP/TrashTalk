@@ -562,6 +562,11 @@ void MOUTH02() {
     }
     const std::set<int> distinct(hw.pcts.begin(), hw.pcts.end());
     const bool moved = distinct.size() >= 4;
+    // 250 %/s * 50 ms tick = 12.5 % max per step: no slamming between syllables.
+    int max_jump = 0;
+    for (std::size_t i = 1; i < hw.pcts.size(); ++i)
+        max_jump = std::max(max_jump, std::abs(hw.pcts[i] - hw.pcts[i - 1]));
+    Check(max_jump <= 14, "P4-MOUTH-SLEW", "lid step per 50 ms tick is rate-limited");
     robot.Post(Done(1));
     Tick(robot);
     const std::size_t n_after_done = hw.pcts.size();

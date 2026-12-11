@@ -21,6 +21,7 @@ struct MouthConfig {
     int syllable_max_ms{320};
     int pause_every{5};         // closed pause after 1..pause_every syllables
     int pause_ms{250};
+    int max_pct_per_s{250};     // lid speed limit (0 = jump straight to each target); lower = softer
 };
 
 class MouthAnimator {
@@ -45,7 +46,7 @@ public:
         if (dip_) {  // second half of a syllable: partial close
             dip_ = false;
             next_ = now + std::chrono::milliseconds(half_ms_);
-            return peak_ / 4;
+            return peak_ / 2;
         }
         if (pausing_) {
             pausing_ = false;
