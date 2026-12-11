@@ -218,7 +218,11 @@ void Esp32Hardware::HandleTelemetry(const std::uint8_t* payload,
 // One closed-loop step per telemetry frame, using the ESP32's own clock for dt.
 void Esp32Hardware::StepController(const esp32::TelemetryPayload& t,
                                    std::chrono::steady_clock::time_point now) {
-    if (zeroing_) FeedZeroing(t, now);
+    if (zeroing_) {
+        FeedZeroing(t, now);
+        // Motors were held; start now so the heading locks onto the zeroed yaw.
+        if (!zeroing_ && motion_ != MotionCommand::kStop) ctl_.SetMotion(motion_);
+    }
     if (cal_motor_override_) return;  // calibration drives raw duty
     float dt = 0.05f;
     if (have_esp_ms_) {
@@ -291,6 +295,7 @@ void Esp32Hardware::ZeroImu() {
     if (motion_cfg_.imu_zero_ms <= 0 || !link_up_) return;
     WriteFrame(esp32::kCmdResetYaw, nullptr, 0);
     zeroing_ = true;
+    ctl_.Halt();  // hold still: a heading locked before the yaw reset makes the robot spin
     zero_n_ = 0;
     zero_a_ = zero_g_[0] = zero_g_[1] = zero_g_[2] = 0;
     zero_until_ = std::chrono::steady_clock::now() +
@@ -305,7 +310,7 @@ void Esp32Hardware::FeedZeroing(const esp32::TelemetryPayload& t,
     const float gs = c.gyro_scale;
     const float g[3] = {t.gx * gs, t.gy * gs, t.gz * gs};
     const float a[3] = {t.lax, t.lay, t.laz};
-    const bool moved = motion_ != MotionCommand::kStop || cal_motor_override_ ||
+    const bool moved = cal_motor_override_ ||
                        !(t.flags & esp32::kFlagImuOk) ||
                        std::fabs(g[c.yaw_axis]) > 5.0f;
     if (moved) {
@@ -387,7 +392,7 @@ void Esp32Hardware::SendServo() {
 void Esp32Hardware::SetMotion(MotionCommand m) {
     cal_motor_override_ = false;
     motion_ = m;
-    if (m == MotionCommand::kStop) ctl_.Halt();  // stop is immediate, no ramp
+    if (m == MotionCommand::kStop || zeroing_) ctl_.Halt();  // stop is immediate, no ramp
     else ctl_.SetMotion(m);
     if (link_up_) SendMotor();
 }
