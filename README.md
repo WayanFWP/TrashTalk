@@ -225,7 +225,10 @@ single-writer fields per `include/shared_contract.hpp` / `python/ipc.py`):
   sides. Convert recordings: put mp3/mp4/m4a files in `assets/recordings/`
   and run `python3 tools/convert_audio.py` (needs ffmpeg; produces 16-bit
   PCM mono 44.1 kHz WAVs in `assets/clips/`, keeps stable ids on re-runs,
-  fails loudly without touching the manifest). `assets/clips/*.wav` are
+  fails loudly without touching the manifest). Every clip is normalised to
+  -16 LUFS so quiet recordings are as loud as the rest (`--no-normalize` to
+  skip). Clips already converted (WAV newer than the recording) are skipped;
+  `--force` redoes them, e.g. to normalise old clips. `assets/clips/*.wav` are
   sine-beep placeholders until real recordings replace them.
 - Backends: `aplay` (default; WAV via ALSA) or `mock` (sleeps
   `duration_ms` — speaker-free tests/CI). `--backend auto` falls back to

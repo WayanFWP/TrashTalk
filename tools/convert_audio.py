@@ -12,9 +12,18 @@ output name, or a conversion error aborts BEFORE any manifest change —
 config/clips.csv is only rewritten via an atomic temp-file rename once
 every clip has converted successfully.
 
+Loudness: every clip is normalised to -16 LUFS (ffmpeg loudnorm, true peak
+-1.5 dB) so quiet recordings are as loud as the rest. --no-normalize skips it.
+
+Skip rule: a clip whose WAV already exists in assets/clips/ and is newer than
+its recording is NOT converted again (only its duration is re-read). --force
+converts everything again, e.g. to apply normalisation to old clips.
+
 Usage:
   python3 tools/convert_audio.py                    # whole assets/recordings/
   python3 tools/convert_audio.py a.mp3 b.m4a        # explicit files
+  python3 tools/convert_audio.py --force            # redo existing clips too
+  python3 tools/convert_audio.py --no-normalize     # keep original loudness
 """
 
 import csv
@@ -43,7 +52,10 @@ def ffprobe_duration_ms(path):
     return round(float(out) * 1000)
 
 
-def convert(src, wav_dir):
+NORMALIZE = "loudnorm=I=-16:TP=-1.5:LRA=11"
+
+
+def convert(src, wav_dir, normalize=True):
     """Convert one recording to 16-bit PCM mono 44.1 kHz WAV; returns
     (clip_name, duration_ms)."""
     stem = os.path.splitext(os.path.basename(src))[0]
@@ -51,6 +63,7 @@ def convert(src, wav_dir):
     tmp = os.path.join(wav_dir, name)
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", src,
+         *(["-af", NORMALIZE] if normalize else []),
          "-ac", "1", "-ar", "44100", "-sample_fmt", "s16", tmp],
         check=True, capture_output=True, text=True)
     if not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
@@ -67,7 +80,10 @@ def main():
     os.makedirs(REC_DIR, exist_ok=True)
     os.makedirs(CLIP_DIR, exist_ok=True)
 
-    sources = sys.argv[1:]
+    args = sys.argv[1:]
+    force = "--force" in args
+    normalize = "--no-normalize" not in args
+    sources = [a for a in args if not a.startswith("--")]
     if not sources:
         sources = sorted(os.path.join(REC_DIR, f) for f in os.listdir(REC_DIR)
                          if os.path.splitext(f)[1].lower() in ALLOWED)
@@ -101,10 +117,17 @@ def main():
         for src in sources:
             if not os.path.isfile(src):
                 die(f"no such file: {src}")
-            name, dur_ms = convert(src, tmp_dir)
+            name = os.path.splitext(os.path.basename(src))[0] + ".wav"
             if name in results:
                 die(f"two recordings map to {name} (duplicate stems); rename one")
-            results[name] = (src, dur_ms)
+            out = os.path.join(CLIP_DIR, name)
+            if (not force and os.path.isfile(out) and os.path.getsize(out) > 0
+                    and os.path.getmtime(out) >= os.path.getmtime(src)):
+                results[name] = (src, ffprobe_duration_ms(out), False)
+                print(f"[CONVERT] {name} already converted, skipped")
+                continue
+            name, dur_ms = convert(src, tmp_dir, normalize)
+            results[name] = (src, dur_ms, True)
             print(f"[CONVERT] {src} -> {name} ({dur_ms} ms)")
 
         # Assemble the new manifest in memory before touching the CSV.
@@ -125,8 +148,9 @@ def main():
         rows.sort()
 
         # Publish: WAVs first, then the manifest atomically.
-        for name, (src, _dur) in results.items():
-            shutil.copyfile(os.path.join(tmp_dir, name), os.path.join(CLIP_DIR, name))
+        for name, (src, _dur, fresh) in results.items():
+            if fresh:
+                shutil.copyfile(os.path.join(tmp_dir, name), os.path.join(CLIP_DIR, name))
         # Drop manifest rows whose clip file no longer exists.
         rows = [r for r in rows if os.path.isfile(os.path.join(CLIP_DIR, r[1]))]
         tmp_csv = CSV_PATH + ".tmp"
