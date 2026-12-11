@@ -2,8 +2,8 @@
 // Loaded by build/trashtalk (--config path); edit manually or tune with --calibrate.
 {
   "controller": {
-    "obstacle_threshold_cm": 25,
-    "resume_clear_cm": 35,
+    "obstacle_threshold_cm": 30,
+    "resume_clear_cm": 50,
     "avoid_pause_ms": 100,
     "turn_duration_ms": 700,
     "max_turn_attempts": 3,
@@ -22,7 +22,7 @@
     "turn_speed": 170,
     "patrol_speed": 140,
     "lid_closed_deg": 30,
-    "lid_open_deg": 80,
+    "lid_open_deg": 90,
     "lid_safe_min_deg": 0,
     "lid_safe_max_deg": 120,
     "keepalive_ms": 100,
@@ -91,7 +91,7 @@
   // Percent = share of the closed..open travel (serial.lid_closed_deg..lid_open_deg).
   "mouth": {
     "enabled": true,               // false = old OPEN/CLOSED toggle every lid_toggle_ms
-    "open_min_pct": 35,            // each syllable opens to a random value in this range
+    "open_min_pct": 45,            // each syllable opens to a random value in this range
     "open_max_pct": 100,
     "syllable_min_ms": 150,        // servo is slow: jittery lid -> raise these
     "syllable_max_ms": 320,
