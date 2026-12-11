@@ -170,7 +170,7 @@ void RobotController::FinishTurn(TimePoint now) {
 }
 
 void RobotController::TransitionTo(RobotState next) {
-    if (next == state_) return;
+    if (next == state_ && next != RobotState::kMocking) return;  // MOCKING->MOCKING = next clip
     Log(std::string("[STATE] ") + StateName(state_) + " -> " + StateName(next));
 
     switch (next) {
@@ -178,6 +178,7 @@ void RobotController::TransitionTo(RobotState next) {
             // Takeover always issues STOP first; cancel any in-flight mock.
             CancelAvoidance();
             audio_playing_ = false;
+            hold_open_ = false;
             hw_.SetMotion(MotionCommand::kStop);
             if (speech_request_id_ != 0) {
                 Log(std::string("[AUDIO] cancel request=") +
@@ -188,6 +189,7 @@ void RobotController::TransitionTo(RobotState next) {
             break;
         case RobotState::kMocking: {
             manual_speech_active_ = false;
+            hold_open_ = false;
             CancelAvoidance();
             hw_.SetMotion(MotionCommand::kStop);  // P1-R05: STOP before anything else
             speech_request_id_ = ++request_counter_;  // monotonic for the session
@@ -205,9 +207,12 @@ void RobotController::TransitionTo(RobotState next) {
         case RobotState::kCooldown:
             // P1-R06: close lid, record cooldown start.
             FinishSpeech();
+            if (hold_open_) hw_.SetLid(LidMode::kOpen);  // trash taken: stay open
             break;
         case RobotState::kIdle:
             manual_speech_active_ = false;
+            if (hold_open_) hw_.SetLid(LidMode::kClosed);  // hold over
+            hold_open_ = false;
             // Teleop disconnect rule (P1-R08) issues STOP; patrol resumes in
             // Update() only when the distance is above the hysteresis band.
             break;
@@ -309,6 +314,7 @@ void RobotController::HandleEvent(const Event& e) {
             break;
         case EventType::kObjectPresent: {
             Log("[EVENT] object_present=1");
+            object_present_ = true;
             if (state_ != RobotState::kIdle) return;
             if (!object_armed_) {
                 Log("[EVENT] object ignored (latch used, re-arms after absence)");
@@ -320,6 +326,7 @@ void RobotController::HandleEvent(const Event& e) {
         }
         case EventType::kObjectAbsent:
             Log("[EVENT] object_present=0");
+            object_present_ = false;
             object_armed_ = true;
             break;
         case EventType::kAudioPlaying: {
@@ -352,6 +359,16 @@ void RobotController::HandleEvent(const Event& e) {
                     " ignored (active=" + std::to_string(speech_request_id_) + ")");
                 return;
             }
+            if (cfg_.take_hold.count() > 0 && done) {
+                if (object_present_) {
+                    Log("[EVENT] trash still there -> next clip");
+                    TransitionTo(RobotState::kMocking);
+                    break;
+                }
+                Log("[EVENT] trash taken -> lid open " +
+                    std::to_string(cfg_.take_hold.count()) + "s");
+                hold_open_ = true;
+            }
             TransitionTo(RobotState::kCooldown);
             break;
         }
@@ -376,7 +393,7 @@ void RobotController::Update() {
         TransitionTo(RobotState::kCooldown);
     }
     if (state_ == RobotState::kCooldown && speech_request_id_ == 0 &&
-        now - cooldown_start_ >= cfg_.cooldown) {
+        now - cooldown_start_ >= (hold_open_ ? cfg_.take_hold : cfg_.cooldown)) {
         TransitionTo(RobotState::kIdle);
     }
     // P4-R04/P4-R10: lid toggles only while the worker confirms PLAYING.
@@ -402,7 +419,7 @@ std::string RobotController::Status() const {
                        " speech_id=" + std::to_string(speech_request_id_);
     if (state_ == RobotState::kCooldown) {
         const auto remaining = std::chrono::duration_cast<std::chrono::seconds>(
-            cfg_.cooldown - (now_() - cooldown_start_));
+            (hold_open_ ? cfg_.take_hold : cfg_.cooldown) - (now_() - cooldown_start_));
         line += " cooldown=" + std::to_string(remaining.count()) + "s";
     } else {
         line += " cooldown=0s";

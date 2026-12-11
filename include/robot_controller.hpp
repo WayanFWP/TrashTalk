@@ -22,6 +22,9 @@ const char* StateName(RobotState s);
 
 struct ControllerConfig {
     std::chrono::seconds cooldown{5};      // MOCKING -> COOLDOWN -> IDLE
+    // >0: keep talking (a new clip after each one) while the trash is still seen;
+    // once it is taken, hold the lid OPEN this long, then resume. 0 = speak once.
+    std::chrono::seconds take_hold{5};
     std::chrono::seconds tts_timeout{12};  // missing clip callback must not trap the FSM
     int obstacle_threshold_cm{25};         // front ultrasonic stop distance
     int resume_clear_cm{35};               // hysteresis: patrol only above this
@@ -97,6 +100,8 @@ private:
     std::uint32_t speech_request_id_{0};    // active request; 0 = none
     TimePoint speech_deadline_{};
     TimePoint cooldown_start_{};
+    bool object_present_{false};            // latest debounced camera level
+    bool hold_open_{false};                 // COOLDOWN after the trash was taken
     int last_distance_cm_{-1};              // -1 = no valid reading yet
     bool invalid_distance_{false};          // explicit invalid reading / link loss
 

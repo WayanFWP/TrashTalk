@@ -237,6 +237,9 @@ bool ApplySetting(RobotSettings& s, const std::string& section,
     } else if (match("controller", "cooldown_s")) {
         if (!require_int()) return false;
         s.controller.cooldown = std::chrono::seconds(iv);
+    } else if (match("controller", "take_hold_s")) {
+        if (!require_int()) return false;
+        s.controller.take_hold = std::chrono::seconds(iv);
     } else if (match("controller", "tts_timeout_s")) {
         if (!require_int()) return false;
         s.controller.tts_timeout = std::chrono::seconds(iv);
@@ -460,7 +463,7 @@ bool ValidateRobotSettings(const RobotSettings& s, std::string& err) {
     if (s.controller.avoid_pause.count() < 0 ||
         s.controller.turn_duration.count() <= 0 ||
         s.controller.max_turn_attempts < 1 ||
-        s.controller.cooldown.count() < 0 ||
+        s.controller.cooldown.count() < 0 || s.controller.take_hold.count() < 0 ||
         s.controller.tts_timeout.count() < 1 ||
         s.controller.lid_toggle.count() < 50 ||
         s.controller.avoid_settle.count() < 0 || s.controller.avoid_settle.count() > 5000 ||
@@ -567,6 +570,7 @@ bool SaveRobotSettings(const std::string& path, const RobotSettings& s,
             << "    \"turn_duration_ms\": " << s.controller.turn_duration.count() << ",\n"
             << "    \"max_turn_attempts\": " << s.controller.max_turn_attempts << ",\n"
             << "    \"cooldown_s\": " << s.controller.cooldown.count() << ",\n"
+            << "    \"take_hold_s\": " << s.controller.take_hold.count() << ",\n"
             << "    \"tts_timeout_s\": " << s.controller.tts_timeout.count() << ",\n"
             << "    \"lid_toggle_ms\": " << s.controller.lid_toggle.count() << ",\n"
             << "    \"avoid_settle_ms\": " << s.controller.avoid_settle.count() << ",\n"
@@ -646,6 +650,7 @@ std::string FormatRobotSettings(const RobotSettings& s) {
         << " turn_duration_ms=" << s.controller.turn_duration.count()
         << " max_turn_attempts=" << s.controller.max_turn_attempts
         << " cooldown_s=" << s.controller.cooldown.count()
+        << " take_hold_s=" << s.controller.take_hold.count()
         << " tts_timeout_s=" << s.controller.tts_timeout.count()
         << " lid_toggle_ms=" << s.controller.lid_toggle.count()
         << " avoid_settle_ms=" << s.controller.avoid_settle.count()

@@ -93,6 +93,7 @@ void RunAfterCooldown(RobotController& r, FakeClock& clock) {
 ControllerConfig LegacyLidConfig() {
     ControllerConfig c;
     c.mouth.enabled = false;
+    c.take_hold = std::chrono::seconds(0);  // old speak-once behaviour
     return c;
 }
 
@@ -546,7 +547,9 @@ void MOUTH02() {
     // FSM: mouth moves only while PLAYING, and every exit ends CLOSED.
     MouthHardware hw;
     FakeClock clock;
-    RobotController robot(hw, ControllerConfig{}, [&clock] { return clock.t; });
+    ControllerConfig mcfg;
+    mcfg.take_hold = c::seconds(0);  // old speak-once ending (lid closes at done)
+    RobotController robot(hw, mcfg, [&clock] { return clock.t; });
     robot.Post(Present());
     Tick(robot);
     clock.advance(c::seconds(1));
@@ -1175,6 +1178,32 @@ void LINK01() {
 
 }  // namespace
 
+void TAKE01() {
+    // Talk until the trash is taken, then hold the lid OPEN take_hold, then resume.
+    MockHardware hw;
+    FakeClock clock;
+    ControllerConfig cfg = LegacyLidConfig();
+    cfg.take_hold = c::seconds(5);
+    RobotController r(hw, cfg, [&] { return clock.t; });
+    r.Post(Present());
+    Tick(r);
+    r.Post(Done(1));
+    Tick(r);
+    const bool repeats = r.state() == RobotState::kMocking;  // still there -> next clip
+    r.Post(Absent());
+    r.Post(Done(2));
+    Tick(r);
+    const bool holding = r.state() == RobotState::kCooldown && hw.last_lid() == LidMode::kOpen;
+    clock.advance(c::milliseconds(4900));
+    Tick(r);
+    const bool still_open = r.state() == RobotState::kCooldown && hw.last_lid() == LidMode::kOpen;
+    clock.advance(c::milliseconds(200));
+    Tick(r);
+    const bool resumed = r.state() == RobotState::kIdle && hw.last_lid() == LidMode::kClosed;
+    Check(repeats && holding && still_open && resumed, "TAKE01",
+          "repeat while present; lid open 5 s after taken; then idle + closed");
+}
+
 int main() {
     T01();
     T02();
@@ -1203,6 +1232,7 @@ int main() {
     ZERO01();
     MOUTH01();
     MOUTH02();
+    TAKE01();
     SESS01();
     SAY01();
     SAY_LOCK01();

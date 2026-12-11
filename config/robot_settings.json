@@ -8,6 +8,7 @@
     "turn_duration_ms": 700,
     "max_turn_attempts": 3,
     "cooldown_s": 5,
+    "take_hold_s": 5,              // keep talking while trash is seen; when taken, lid stays open this long (0 = speak once)
     "tts_timeout_s": 12,
     "lid_toggle_ms": 300,
     "avoid_settle_ms": 300,         // stop this long after a turn so the sonar gives a fresh reading
