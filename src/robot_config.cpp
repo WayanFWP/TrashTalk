@@ -298,6 +298,9 @@ bool ApplySetting(RobotSettings& s, const std::string& section,
     } else if (match("serial", "reopen_interval_ms")) {
         if (!require_int()) return false;
         s.serial.reopen_interval = std::chrono::milliseconds(iv);
+    } else if (match("serial", "invert_motors")) {
+        if (!require_bool()) return false;
+        s.serial.invert_motors = bv;
     } else if (match("serial", "sonar_to_fsm")) {
         if (!require_bool()) return false;
         s.serial.sonar_to_fsm = bv;
@@ -593,6 +596,7 @@ bool SaveRobotSettings(const std::string& path, const RobotSettings& s,
             << "    \"keepalive_ms\": " << s.serial.keepalive.count() << ",\n"
             << "    \"link_timeout_ms\": " << s.serial.link_timeout.count() << ",\n"
             << "    \"reopen_interval_ms\": " << s.serial.reopen_interval.count() << ",\n"
+            << "    \"invert_motors\": " << (s.serial.invert_motors ? "true" : "false") << ",\n"
             << "    \"sonar_to_fsm\": " << (s.serial.sonar_to_fsm ? "true" : "false") << "\n"
             << "  },\n"
             << "  \"bridge\": {\n"
@@ -672,6 +676,7 @@ std::string FormatRobotSettings(const RobotSettings& s) {
         << " keepalive_ms=" << s.serial.keepalive.count()
         << " link_timeout_ms=" << s.serial.link_timeout.count()
         << " reopen_interval_ms=" << s.serial.reopen_interval.count()
+        << " invert_motors=" << (s.serial.invert_motors ? "true" : "false")
         << " sonar_to_fsm=" << (s.serial.sonar_to_fsm ? "true" : "false")
         << "\n[CAL] bridge:"
         << " vision_stale_ms=" << s.bridge.vision_stale.count()

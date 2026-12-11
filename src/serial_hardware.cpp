@@ -365,9 +365,10 @@ void Esp32Hardware::SendMotor() {
         left = o.left;
         right = o.right;
     }
+    const int sign = cfg_.invert_motors ? -1 : 1;
     const esp32::CmdMotorPayload payload{
-        static_cast<std::int16_t>(ClampDuty(left)),
-        static_cast<std::int16_t>(ClampDuty(right))};
+        static_cast<std::int16_t>(sign * ClampDuty(left)),
+        static_cast<std::int16_t>(sign * ClampDuty(right))};
     WriteFrame(esp32::kCmdMotor, &payload, sizeof(payload));
 }
 

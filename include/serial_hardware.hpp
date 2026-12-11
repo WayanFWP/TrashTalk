@@ -32,6 +32,10 @@ struct SerialConfig {
     int turn_speed{110};
     int patrol_speed{110};
 
+    // true = the motors are wired backwards (negative duty drives forward).
+    // Applied only on the wire; everything else keeps positive = forward.
+    bool invert_motors{false};
+
     // Calibrate on the real lid; the firmware boot angle (90) may be neither.
     int lid_closed_deg{20};
     int lid_open_deg{80};

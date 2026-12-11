@@ -963,7 +963,8 @@ void CFG02() {
                         SetRobotSettingByKey(st, "rate_from_yaw", "false", err) &&
                         SetRobotSettingByKey(st, "gyro_scale", "30", err) &&
                         SetRobotSettingByKey(st, "avoid_back_ms", "500", err) &&
-                        SetRobotSettingByKey(st, "sonar_to_fsm", "false", err);
+                        SetRobotSettingByKey(st, "sonar_to_fsm", "false", err) &&
+                        SetRobotSettingByKey(st, "invert_motors", "true", err);
     RobotSettings before = st;
     const bool bad = !SetRobotSettingByKey(st, "yaw_sign", "0.5", err) &&
                      !SetRobotSettingByKey(st, "imu_fwd_axis", "3", err) &&
@@ -978,7 +979,7 @@ void CFG02() {
                     back.motion.ctl.yaw_sign == -1.0f && back.motion.est.stall_time_s == 0.7f &&
                     back.mouth.open_max_pct == 80 && !back.mouth.enabled &&
                     !back.motion.ctl.rate_from_yaw && back.motion.ctl.gyro_scale == 30.0f &&
-                    back.controller.avoid_back.count() == 500 && !back.serial.sonar_to_fsm;
+                    back.controller.avoid_back.count() == 500 && !back.serial.sonar_to_fsm && back.serial.invert_motors;
     std::remove(path.c_str());
     Check(shipped && set_ok && bad && rt, "P5-MOTION-CFG", err.c_str());
 }

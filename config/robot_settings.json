@@ -29,6 +29,7 @@
     "keepalive_ms": 100,
     "link_timeout_ms": 500,
     "reopen_interval_ms": 1000,
+    "invert_motors": true,         // motors wired backwards: -255 on the wire = forward
     "sonar_to_fsm": true            // false = BENCH MODE (wheels lifted): no sonar/obstacles to the FSM, no avoidance
   },
   "bridge": {
