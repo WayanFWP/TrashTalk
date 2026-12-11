@@ -32,8 +32,8 @@ struct SerialConfig {
     int turn_speed{110};
     int patrol_speed{110};
 
-    // true = the motors are wired backwards (negative duty drives forward).
-    // Applied only on the wire; everything else keeps positive = forward.
+    // true = the robot drives with its other end as the front: on the wire both
+    // duties are negated and left/right swapped. Also flip motion.imu_fwd_sign.
     bool invert_motors{false};
 
     // Calibrate on the real lid; the firmware boot angle (90) may be neither.

@@ -1175,6 +1175,21 @@ void LINK01() {
         }
     }
 
+    // Reversed front: logical left=100 right=60 goes out as -60 / -100.
+    cfg.invert_motors = true;
+    esp.UpdateConfig(cfg);
+    esp.SendCalibrationMotor(100, 60);
+    const ssize_t got2 = ::read(master, rx, sizeof(rx));
+    esp32::CmdMotorPayload motor{};
+    for (ssize_t i = 0; i < got2; ++i) {
+        if (parser.Feed(rx[i]) && parser.type() == esp32::kCmdMotor &&
+            parser.len() == sizeof(motor)) {
+            std::memcpy(&motor, parser.payload(), sizeof(motor));
+        }
+    }
+    Check(motor.left == -60 && motor.right == -100, "P5-INVERT",
+          "invert_motors negates and swaps the sides");
+
     ::close(master);
     Check(open_default && baud_supported && link_up && servo_seen &&
               servo_deg == cfg.lid_closed_deg,

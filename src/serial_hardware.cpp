@@ -365,10 +365,16 @@ void Esp32Hardware::SendMotor() {
         left = o.left;
         right = o.right;
     }
-    const int sign = cfg_.invert_motors ? -1 : 1;
+    if (cfg_.invert_motors) {
+        // The other end is now the front: both directions flip AND the sides
+        // swap. Flipping only the sign reverses steering, so heading hold spins.
+        const int old_left = left;
+        left = -right;
+        right = -old_left;
+    }
     const esp32::CmdMotorPayload payload{
-        static_cast<std::int16_t>(sign * ClampDuty(left)),
-        static_cast<std::int16_t>(sign * ClampDuty(right))};
+        static_cast<std::int16_t>(ClampDuty(left)),
+        static_cast<std::int16_t>(ClampDuty(right))};
     WriteFrame(esp32::kCmdMotor, &payload, sizeof(payload));
 }
 

@@ -29,7 +29,7 @@
     "keepalive_ms": 100,
     "link_timeout_ms": 500,
     "reopen_interval_ms": 1000,
-    "invert_motors": true,         // motors wired backwards: -255 on the wire = forward
+    "invert_motors": true,         // front/back reversed: negate + swap left/right (keep imu_fwd_sign -1 with this)
     "sonar_to_fsm": true            // false = BENCH MODE (wheels lifted): no sonar/obstacles to the FSM, no avoidance
   },
   "bridge": {
@@ -48,7 +48,7 @@
     "imu_zero_ms": 1000,           // at link-up: zero yaw + learn gyro/accel bias while still (0 = off)
     // IMU mounting (bring-up: turn robot LEFT by hand -> heading rises; if the robot spins, flip yaw_sign)
     "imu_fwd_axis": 0,             // MPU6050 axis to the robot front: 0=X 1=Y 2=Z
-    "imu_fwd_sign": 1,
+    "imu_fwd_sign": -1,
     "imu_yaw_axis": 2,             // axis pointing up
     "gyro_sign": 1,
     "yaw_sign": -1,                // DMP yaw is clockwise-positive (verified on the robot 2026-12-04)
