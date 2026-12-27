@@ -1093,9 +1093,11 @@ void ZERO01() {
     MotionSettings ms;
     ms.imu_zero_ms = 60;
     Esp32Hardware esp(cfg, ms);
+    esp.SetMotion(MotionCommand::kPatrol);  // the FSM asks to drive right away
     for (int i = 0; i < 10; ++i) {
         esp32::TelemetryPayload tlm{};
         tlm.t_ms = 50u * (i + 1);
+        tlm.yaw = i == 0 ? 150.0f : 0.0f;  // stale yaw, then the reset takes effect
         tlm.dist_cm = 80.0f;
         tlm.gz = 0.5f;  // gyro bias to learn
         tlm.flags = esp32::kFlagImuOk;
@@ -1111,9 +1113,16 @@ void ZERO01() {
     const ssize_t got = ::read(master, rx, sizeof(rx));
     esp32::FrameParser parser;
     bool reset_seen = false;
+    esp32::CmdMotorPayload motor{};
     for (ssize_t i = 0; i < got; ++i) {
-        if (parser.Feed(rx[i]) && parser.type() == esp32::kCmdResetYaw) reset_seen = true;
+        if (!parser.Feed(rx[i])) continue;
+        if (parser.type() == esp32::kCmdResetYaw) reset_seen = true;
+        if (parser.type() == esp32::kCmdMotor && parser.len() == sizeof(motor))
+            std::memcpy(&motor, parser.payload(), sizeof(motor));
     }
+    Check(motor.left > 0 && motor.left == motor.right, "P5-ZERO-NO-SPIN",
+          ("after zeroing drive straight, got " + std::to_string(motor.left) + "/" +
+           std::to_string(motor.right)).c_str());
     const float bias = esp.controller().estimator().gyro_bias(2);
     Check(reset_seen && std::fabs(bias - 0.5f) < 0.01f, "P5-IMU-ZERO",
           ("gyro bias " + std::to_string(bias)).c_str());
